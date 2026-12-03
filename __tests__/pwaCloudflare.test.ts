@@ -1,0 +1,122 @@
+import fs from 'fs';
+import path from 'path';
+
+const root = process.cwd();
+const read = (relativePath: string) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+
+describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
+  it('configures Expo web as a Metro single-page application with PatchWork PWA metadata', () => {
+    const appConfig = JSON.parse(read('app.json'));
+
+    expect(appConfig.expo.web.bundler).toBe('metro');
+    expect(appConfig.expo.web.output).toBe('single');
+    expect(appConfig.expo.web.name).toBe('PatchWork Civic Verification');
+    expect(appConfig.expo.web.shortName).toBe('PatchWork');
+    expect(appConfig.expo.web.themeColor).toBe('#0A1128');
+    expect(appConfig.expo.web.backgroundColor).toBe('#0A1128');
+    expect(appConfig.expo.web.display).toBe('standalone');
+
+    const babelConfig = read('babel.config.js');
+    expect(babelConfig).toContain('unstable_transformImportMeta');
+    expect(babelConfig).toContain('@babel/plugin-proposal-decorators');
+    expect(babelConfig).toContain('src[\\\\/]db[\\\\/]models');
+  });
+
+  it('resolves Zustand to classic-script-compatible CommonJS entrypoints for Metro web', () => {
+    const metroConfig = read('metro.config.js');
+    expect(metroConfig).toContain('zustandCjsEntrypoints');
+    expect(metroConfig).toContain("platform === 'web'");
+    expect(metroConfig).toContain("'zustand/middleware': 'middleware.js'");
+    expect(metroConfig).toContain("'zustand/vanilla': 'vanilla.js'");
+  });
+
+  it('ships a linked install manifest with required icon assets', () => {
+    const indexHtml = read('public/index.html');
+    const manifest = JSON.parse(read('public/manifest.json'));
+
+    expect(indexHtml).toContain('<link rel="manifest" href="/manifest.json" />');
+    expect(indexHtml).toContain('serviceWorker');
+    expect(indexHtml).toContain("window.location.protocol === 'https:'");
+    expect(manifest.start_url).toBe('/');
+    expect(manifest.scope).toBe('/');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.theme_color).toBe('#0A1128');
+    expect(manifest.background_color).toBe('#0A1128');
+    expect(manifest.icons.map((icon: any) => icon.src)).toEqual(
+      expect.arrayContaining(['/logo192.png', '/logo512.png', '/logo512-maskable.png'])
+    );
+
+    for (const icon of ['logo192.png', 'logo512.png', 'logo512-maskable.png']) {
+      const filePath = path.join(root, 'public', icon);
+      expect(fs.existsSync(filePath)).toBe(true);
+      expect(fs.statSync(filePath).size).toBeGreaterThan(500);
+    }
+  });
+
+  it('uses Cloudflare Pages SPA fallback and deterministic cache headers', () => {
+    expect(read('public/_redirects')).toContain('/* /index.html 200');
+
+    const headers = read('public/_headers');
+    expect(headers).toContain('/sw.js');
+    expect(headers).toContain('no-cache, no-store, must-revalidate');
+    expect(headers).toContain('/_expo/static/*');
+    expect(headers).toContain('max-age=31536000, immutable');
+  });
+
+  it('produces a syntactically valid offline service worker after build substitution', () => {
+    const template = read('public/sw.js');
+    expect(template).toContain('__BUILD_VERSION__');
+    expect(template).toContain('__PRECACHE_ASSETS__');
+    expect(template).toContain("url.pathname.startsWith('/api/')");
+
+    const rendered = template
+      .replaceAll('__BUILD_VERSION__', 'testcache')
+      .replace('__PRECACHE_ASSETS__', '["/index.html"]');
+    expect(() => new Function(rendered)).not.toThrow();
+  });
+
+  it('post-processes the exported service worker with a content-addressed precache manifest', () => {
+    const buildScript = read('scripts/build-web.mjs');
+    expect(buildScript).toContain('npx expo export --platform web');
+    expect(buildScript).toContain('crypto.createHash');
+    expect(buildScript).toContain('replaceAll');
+    expect(buildScript).toContain('__PRECACHE_ASSETS__');
+    expect(buildScript).toContain("'_headers'");
+  });
+});
+
+describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
+  it('proxies same-origin Pages /api traffic to the consolidated upload Worker without caching', () => {
+    const pagesFunction = read('functions/api/[[path]].js');
+    expect(pagesFunction).toContain('patchwork-upload-processor.sunshade.workers.dev');
+    expect(pagesFunction).toContain('PATCHWORK_WORKER_ORIGIN');
+    expect(pagesFunction).toContain('cache-control');
+    expect(pagesFunction).toContain('no-store');
+    expect(pagesFunction).toContain('x-patchwork-api-proxy');
+  });
+
+  it('defaults deployed web clients to same-origin Pages APIs while native clients use the Worker', () => {
+    const settingsStore = read('src/store/useSettingsStore.ts');
+    expect(settingsStore).toContain("Platform.OS === 'web'");
+    expect(settingsStore).toContain('window.location.origin');
+    expect(settingsStore).toContain('patchwork-upload-processor.sunshade.workers.dev');
+  });
+
+  it('allows the Cloudflare Pages production origins in the Worker CORS contract', () => {
+    const workerSource = read('workers/patchwork-upload-processor/src/index.ts');
+    const wranglerConfig = read('workers/patchwork-upload-processor/wrangler.toml');
+
+    for (const origin of ['https://patch.sunshade.icu', 'https://patchwork.pages.dev']) {
+      expect(workerSource).toContain(origin);
+      expect(wranglerConfig).toContain(origin);
+    }
+  });
+
+  it('uses the Worker presigned upload contract and forwards required headers in the mobile client', () => {
+    const captureScreen = read('src/components/CaptureScreen.tsx');
+    expect(captureScreen).toContain('/api/ports/request-upload');
+    expect(captureScreen).toContain('required_headers');
+    expect(captureScreen).toContain("Platform.OS === 'web'");
+    expect(captureScreen).toContain("method: 'PUT'");
+  });
+});

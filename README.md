@@ -287,6 +287,41 @@ To extend this MVP:
 6. **Metadata Display**: Show EXIF data from captured images
 7. **Dark Mode**: Add theme support
 
+## ☁️ Cloudflare Pages PWA Deployment
+
+The Expo web client is configured as a Metro single-page application with installable PWA metadata and offline caching.
+
+```bash
+# Build the production web bundle into dist/
+npm run build:web
+
+# Build and deploy to the Cloudflare Pages project named "patchwork"
+npm run deploy:web
+```
+
+Cloudflare Pages build settings:
+
+- **Build command:** `npm run build:web`
+- **Build output directory:** `dist`
+- **Functions directory:** `functions` (automatically detected by Pages)
+
+The export includes:
+
+- `public/_redirects` for SPA history fallback to `index.html`
+- `public/_headers` for immutable hashed Metro asset caching and no-store API/service-worker behavior
+- `public/manifest.json` plus generated PatchWork icons for installability
+- `public/sw.js`, post-processed during build with a content-addressed precache manifest
+- `functions/api/[[path]].js`, a same-origin `/api/*` proxy to the consolidated upload Worker
+
+Set these environment variables in Cloudflare Pages as needed:
+
+- `EXPO_PUBLIC_SUPABASE_URL`
+- `EXPO_PUBLIC_SUPABASE_ANON_KEY`
+- `PATCHWORK_WORKER_ORIGIN` (optional upstream override; defaults to `https://patchwork-upload-processor.sunshade.workers.dev`)
+- `EXPO_PUBLIC_WORKER_URL` (optional native/dev client override; deployed PWAs use same-origin `/api` when unset)
+
+R2/CORS parity is covered by `npm run verify:r2` for live credentials and by the Worker unit tests for the presigned `PUT` response contract (`upload_id`, `presigned_url`, `object_key`, `method`, and `required_headers`).
+
 ## 📄 License
 
 This project is part of the PatchWork application suite.
