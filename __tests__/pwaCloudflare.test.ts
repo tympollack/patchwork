@@ -88,7 +88,7 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
 describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
   it('proxies same-origin Pages /api traffic to the consolidated upload Worker without caching', () => {
     const pagesFunction = read('functions/api/[[path]].js');
-    expect(pagesFunction).toContain('patchwork-upload-processor.sunshade.workers.dev');
+    expect(pagesFunction).toContain('patchwork-api.sunshade.icu');
     expect(pagesFunction).toContain('PATCHWORK_WORKER_ORIGIN');
     expect(pagesFunction).toContain('cache-control');
     expect(pagesFunction).toContain('no-store');
@@ -99,17 +99,35 @@ describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
     const settingsStore = read('src/store/useSettingsStore.ts');
     expect(settingsStore).toContain("Platform.OS === 'web'");
     expect(settingsStore).toContain('window.location.origin');
-    expect(settingsStore).toContain('patchwork-upload-processor.sunshade.workers.dev');
+    expect(settingsStore).toContain('patchwork-api.sunshade.icu');
   });
 
   it('allows the Cloudflare Pages production origins in the Worker CORS contract', () => {
     const workerSource = read('workers/patchwork-upload-processor/src/index.ts');
     const wranglerConfig = read('workers/patchwork-upload-processor/wrangler.toml');
 
-    for (const origin of ['https://patch.sunshade.icu', 'https://patchwork.pages.dev']) {
+    for (const origin of ['https://patchwork.sunshade.icu', 'https://patchwork.pages.dev']) {
       expect(workerSource).toContain(origin);
       expect(wranglerConfig).toContain(origin);
     }
+  });
+
+  it('defines an explicit production Worker environment with branded API routing and required bindings', () => {
+    const wranglerConfig = read('workers/patchwork-upload-processor/wrangler.toml');
+    expect(wranglerConfig).toContain('[env.production]');
+    expect(wranglerConfig).toContain('pattern = "patchwork-api.sunshade.icu"');
+    expect(wranglerConfig).toContain('custom_domain = true');
+    expect(wranglerConfig).toContain('[env.production.vars]');
+    expect(wranglerConfig).toContain('ENVIRONMENT = "production"');
+    expect(wranglerConfig).toContain('[[env.production.r2_buckets]]');
+    expect(wranglerConfig).toContain('[[env.production.queues.consumers]]');
+    expect(wranglerConfig).toContain('https://patchwork.sunshade.icu');
+
+    const rootPackage = JSON.parse(read('package.json'));
+    const workerPackage = JSON.parse(read('workers/patchwork-upload-processor/package.json'));
+    expect(rootPackage.scripts['deploy:web:production']).toContain('--branch main');
+    expect(rootPackage.scripts['worker:deploy:production']).toContain('deploy:production');
+    expect(workerPackage.scripts['deploy:production']).toBe('wrangler deploy --env production');
   });
 
   it('uses the Worker presigned upload contract and forwards required headers in the mobile client', () => {

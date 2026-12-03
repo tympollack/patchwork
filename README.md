@@ -297,7 +297,40 @@ npm run build:web
 
 # Build and deploy to the Cloudflare Pages project named "patchwork"
 npm run deploy:web
+
+# Explicit production deployment (main branch metadata)
+npm run deploy:web:production
 ```
+
+Production Cloudflare resources:
+
+- **PWA hostname:** `https://patchwork.sunshade.icu`
+- **Pages project:** `patchwork`
+- **Worker production environment:** `workers/patchwork-upload-processor --env production`
+- **Worker API custom domain:** `https://patchwork-api.sunshade.icu`
+
+First-time production setup (requires Cloudflare authentication and is intentionally not part of local validation):
+
+```bash
+# Create the Pages project once, then attach patchwork.sunshade.icu in Pages -> Custom domains
+npx wrangler pages project create patchwork --production-branch main
+
+# Environment-specific Worker secrets must be written with --env production
+cd workers/patchwork-upload-processor
+npx wrangler secret put SUPABASE_URL --env production
+npx wrangler secret put SUPABASE_SERVICE_KEY --env production
+npx wrangler secret put R2_ACCOUNT_ID --env production
+npx wrangler secret put R2_ACCESS_KEY_ID --env production
+npx wrangler secret put R2_SECRET_ACCESS_KEY --env production
+npx wrangler secret put CRON_SECRET --env production
+cd ../..
+
+# Deploy the production Worker and Pages PWA
+npm run worker:deploy:production
+npm run deploy:web:production
+```
+
+The production Worker configuration is explicit in `workers/patchwork-upload-processor/wrangler.toml` because Wrangler does not inherit `vars` or resource bindings into named environments. The existing R2 buckets and queues are `patchwork-ports-stag`, `patchwork-ports`, `patchwork-upload-queue`, and `patchwork-upload-dlq`; the staging bucket emits object-create notifications into the upload queue.
 
 Cloudflare Pages build settings:
 
@@ -317,7 +350,7 @@ Set these environment variables in Cloudflare Pages as needed:
 
 - `EXPO_PUBLIC_SUPABASE_URL`
 - `EXPO_PUBLIC_SUPABASE_ANON_KEY`
-- `PATCHWORK_WORKER_ORIGIN` (optional upstream override; defaults to `https://patchwork-upload-processor.sunshade.workers.dev`)
+- `PATCHWORK_WORKER_ORIGIN` (optional upstream override; defaults to `https://patchwork-api.sunshade.icu`)
 - `EXPO_PUBLIC_WORKER_URL` (optional native/dev client override; deployed PWAs use same-origin `/api` when unset)
 
 R2/CORS parity is covered by `npm run verify:r2` for live credentials and by the Worker unit tests for the presigned `PUT` response contract (`upload_id`, `presigned_url`, `object_key`, `method`, and `required_headers`).

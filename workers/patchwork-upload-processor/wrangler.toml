@@ -3,11 +3,14 @@ main = "src/index.ts"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Public environment variables
+# Default/top-level deployment remains the staging configuration. Production is
+# isolated in [env.production] below because Wrangler does not inherit vars or
+# bindings into named environments.
 [vars]
+ENVIRONMENT = "staging"
 R2_BUCKET_NAME = "patchwork-ports-stag"
 WEBHOOK_URL = "" # Webhook target for critter bounties (e.g. https://api.patchwork.org/webhook/critter-bounty)
-ALLOWED_ORIGINS = "https://patchwork-stag.sunshade.icu,https://patchwork.sunshade.icu,https://patch.sunshade.icu,https://patchwork.pages.dev,http://localhost:3000,http://localhost:8081" # Restricted origins for verifier clients
+ALLOWED_ORIGINS = "https://patchwork-stag.sunshade.icu,https://patchwork.sunshade.icu,https://patchwork.pages.dev,http://localhost:3000,http://localhost:8081" # Restricted origins for verifier clients
 REQUIRE_HARDWARE_ATTESTATION = "false" # Set "true" to require valid x-device-attestation header on upload requests
 
 # R2 bucket bindings
@@ -34,3 +37,38 @@ dead_letter_queue = "patchwork-upload-dlq"
 # Native Cron Triggers (bypasses external cron-job.org and Render)
 [triggers]
 crons = ["5 0 * * *", "10 0 * * *"]
+
+# Production Worker deployment:
+#   npm run deploy:production
+# Secrets are environment-specific and must be written with:
+#   wrangler secret put <NAME> --env production
+[env.production]
+workers_dev = true
+
+# Branded production API origin. Cloudflare manages the custom-domain DNS and
+# certificate when the production Worker is deployed.
+[[env.production.routes]]
+pattern = "patchwork-api.sunshade.icu"
+custom_domain = true
+
+[env.production.vars]
+ENVIRONMENT = "production"
+R2_BUCKET_NAME = "patchwork-ports-stag"
+WEBHOOK_URL = ""
+ALLOWED_ORIGINS = "https://patchwork.sunshade.icu,https://patchwork.pages.dev"
+REQUIRE_HARDWARE_ATTESTATION = "false"
+
+[[env.production.r2_buckets]]
+binding    = "R2_STAGING"
+bucket_name = "patchwork-ports-stag"
+
+[[env.production.r2_buckets]]
+binding    = "R2_PRODUCTION"
+bucket_name = "patchwork-ports"
+
+[[env.production.queues.consumers]]
+queue        = "patchwork-upload-queue"
+max_batch_size    = 10
+max_batch_timeout = 30
+max_retries       = 3
+dead_letter_queue = "patchwork-upload-dlq"

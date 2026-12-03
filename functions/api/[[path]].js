@@ -1,4 +1,4 @@
-const DEFAULT_WORKER_ORIGIN = 'https://patchwork-upload-processor.sunshade.workers.dev';
+const DEFAULT_WORKER_ORIGIN = 'https://patchwork-api.sunshade.icu';
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
   'content-length',

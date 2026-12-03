@@ -33,7 +33,7 @@ function getDefaultApiBase(): string {
     }
   }
 
-  return 'https://patchwork-upload-processor.sunshade.workers.dev';
+  return 'https://patchwork-api.sunshade.icu';
 }
 
 const DEFAULTS: AppSettings = {

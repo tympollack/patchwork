@@ -58,10 +58,12 @@
     "build": "tsc --noEmit",
     "build:web": "node scripts/build-web.mjs",
     "deploy:web": "npm run build:web && npx wrangler pages deploy dist --project-name patchwork",
+    "deploy:web:production": "npm run build:web && npx wrangler pages deploy dist --project-name patchwork --branch main",
     "test": "jest",
     "verify:r2": "node scripts/verify-r2-credentials.mjs",
     "worker:test": "npm test --prefix workers/patchwork-upload-processor",
-    "worker:deploy": "npm run deploy --prefix workers/patchwork-upload-processor"
+    "worker:deploy": "npm run deploy --prefix workers/patchwork-upload-processor",
+    "worker:deploy:production": "npm run deploy:production --prefix workers/patchwork-upload-processor"
   },
   "jest": {
     "preset": "jest-expo",
