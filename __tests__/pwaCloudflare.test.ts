@@ -53,8 +53,9 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     }
   });
 
-  it('uses Cloudflare Pages SPA fallback and deterministic cache headers', () => {
-    expect(read('public/_redirects')).toContain('/* /index.html 200');
+  it('relies on Cloudflare Pages native SPA fallback without an asset-overriding rewrite', () => {
+    expect(fs.existsSync(path.join(root, 'public', '_redirects'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'public', '404.html'))).toBe(false);
 
     const headers = read('public/_headers');
     expect(headers).toContain('/sw.js');
@@ -82,6 +83,8 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(buildScript).toContain('replaceAll');
     expect(buildScript).toContain('__PRECACHE_ASSETS__');
     expect(buildScript).toContain("'_headers'");
+    expect(buildScript).not.toContain("path.join(publicDir, '_redirects')");
+    expect(buildScript).toContain("fs.rmSync(path.join(distDir, '_redirects')");
   });
 });
 
@@ -122,6 +125,19 @@ describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
     expect(wranglerConfig).toContain('[[env.production.r2_buckets]]');
     expect(wranglerConfig).toContain('[[env.production.queues.consumers]]');
     expect(wranglerConfig).toContain('https://patchwork.sunshade.icu');
+    expect(wranglerConfig).toContain('patchwork-ports-prod-stag');
+    expect(wranglerConfig).toContain('patchwork-upload-queue-production');
+    expect(wranglerConfig).toContain('patchwork-upload-dlq-production');
+
+    const productionCors = JSON.parse(read('workers/patchwork-upload-processor/r2-cors-production.json'));
+    expect(productionCors.rules[0].allowed.origins).toEqual(
+      expect.arrayContaining(['https://patchwork.sunshade.icu', 'https://patchwork.pages.dev'])
+    );
+    expect(productionCors.rules[0].allowed.methods).toEqual(expect.arrayContaining(['GET', 'PUT', 'HEAD']));
+    expect(productionCors.rules[0].exposeHeaders).toContain('ETag');
+
+    const productionBlock = wranglerConfig.slice(wranglerConfig.indexOf('\n[env.production]'));
+    expect(productionBlock).not.toContain('queue        = "patchwork-upload-queue"');
 
     const rootPackage = JSON.parse(read('package.json'));
     const workerPackage = JSON.parse(read('workers/patchwork-upload-processor/package.json'));
@@ -136,5 +152,25 @@ describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
     expect(captureScreen).toContain('required_headers');
     expect(captureScreen).toContain("Platform.OS === 'web'");
     expect(captureScreen).toContain("method: 'PUT'");
+    expect(captureScreen).toContain("imageType: 'jpg'");
+  });
+
+  it('isolates the CDN-powered web map frame and pins Leaflet subresource integrity', () => {
+    const mapSource = read('src/components/OSMMap.web.tsx');
+    expect(mapSource).toContain('sandbox="allow-scripts"');
+    expect(mapSource).toContain('integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"');
+    expect(mapSource).toContain('integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"');
+    expect(mapSource).toContain('crossorigin="anonymous"');
+  });
+
+  it('uses verifier-scoped transactional IndexedDB rather than whole-database Loki snapshots on web', () => {
+    expect(fs.existsSync(path.join(root, 'src', 'db', 'index.web.ts'))).toBe(false);
+
+    const webStore = read('src/store/useNodeStore.web.ts');
+    expect(webStore).toContain('indexedDB.open');
+    expect(webStore).toContain('ownerId');
+    expect(webStore).toContain('transaction.oncomplete');
+    expect(webStore).toContain('BroadcastChannel');
+    expect(webStore).not.toContain('LokiJSAdapter');
   });
 });

@@ -289,7 +289,7 @@ To extend this MVP:
 
 ## ☁️ Cloudflare Pages PWA Deployment
 
-The Expo web client is configured as a Metro single-page application with installable PWA metadata and offline caching.
+The Expo web client is configured as a Metro single-page application with installable PWA metadata and offline caching. Browser offline reports use verifier-scoped transactional IndexedDB records rather than a shared whole-database snapshot, so concurrent tabs do not overwrite each other and one verifier's saved reports are not exposed to another account on the same browser profile.
 
 ```bash
 # Build the production web bundle into dist/
@@ -315,6 +315,14 @@ First-time production setup (requires Cloudflare authentication and is intention
 # Create the Pages project once, then attach patchwork.sunshade.icu in Pages -> Custom domains
 npx wrangler pages project create patchwork --production-branch main
 
+# Create production-isolated upload resources. Production must not share the
+# staging input bucket or queue because a queue supports only one active consumer.
+npx wrangler r2 bucket create patchwork-ports-prod-stag
+npx wrangler queues create patchwork-upload-queue-production
+npx wrangler queues create patchwork-upload-dlq-production
+npx wrangler r2 bucket notification create patchwork-ports-prod-stag --event-type object-create --queue patchwork-upload-queue-production
+npx wrangler r2 bucket cors set patchwork-ports-prod-stag --file workers/patchwork-upload-processor/r2-cors-production.json
+
 # Environment-specific Worker secrets must be written with --env production
 cd workers/patchwork-upload-processor
 npx wrangler secret put SUPABASE_URL --env production
@@ -330,7 +338,7 @@ npm run worker:deploy:production
 npm run deploy:web:production
 ```
 
-The production Worker configuration is explicit in `workers/patchwork-upload-processor/wrangler.toml` because Wrangler does not inherit `vars` or resource bindings into named environments. The existing R2 buckets and queues are `patchwork-ports-stag`, `patchwork-ports`, `patchwork-upload-queue`, and `patchwork-upload-dlq`; the staging bucket emits object-create notifications into the upload queue.
+The production Worker configuration is explicit in `workers/patchwork-upload-processor/wrangler.toml` because Wrangler does not inherit `vars` or resource bindings into named environments. Staging uses `patchwork-ports-stag`, `patchwork-upload-queue`, and `patchwork-upload-dlq`. Production uses the isolated input bucket `patchwork-ports-prod-stag`, `patchwork-upload-queue-production`, and `patchwork-upload-dlq-production`, then promotes processed objects into the shared production bucket `patchwork-ports`. The staging and production input buckets emit object-create notifications only to their own environment's queue.
 
 Cloudflare Pages build settings:
 
@@ -340,7 +348,7 @@ Cloudflare Pages build settings:
 
 The export includes:
 
-- `public/_redirects` for SPA history fallback to `index.html`
+- Cloudflare Pages' built-in SPA fallback for unmatched routes; no catch-all `_redirects` rule is used because Pages redirect rules can override real static assets. Do not add a top-level `404.html`, which would disable that fallback.
 - `public/_headers` for immutable hashed Metro asset caching and no-store API/service-worker behavior
 - `public/manifest.json` plus generated PatchWork icons for installability
 - `public/sw.js`, post-processed during build with a content-addressed precache manifest

@@ -42,6 +42,9 @@ crons = ["5 0 * * *", "10 0 * * *"]
 #   npm run deploy:production
 # Secrets are environment-specific and must be written with:
 #   wrangler secret put <NAME> --env production
+# Production uses an isolated input bucket and queue so it never competes with
+# the staging consumer or deletes staging-only uploads. Provision those resources
+# before deployment as documented in README.md.
 [env.production]
 workers_dev = true
 
@@ -53,22 +56,22 @@ custom_domain = true
 
 [env.production.vars]
 ENVIRONMENT = "production"
-R2_BUCKET_NAME = "patchwork-ports-stag"
+R2_BUCKET_NAME = "patchwork-ports-prod-stag"
 WEBHOOK_URL = ""
 ALLOWED_ORIGINS = "https://patchwork.sunshade.icu,https://patchwork.pages.dev"
 REQUIRE_HARDWARE_ATTESTATION = "false"
 
 [[env.production.r2_buckets]]
 binding    = "R2_STAGING"
-bucket_name = "patchwork-ports-stag"
+bucket_name = "patchwork-ports-prod-stag"
 
 [[env.production.r2_buckets]]
 binding    = "R2_PRODUCTION"
 bucket_name = "patchwork-ports"
 
 [[env.production.queues.consumers]]
-queue        = "patchwork-upload-queue"
+queue        = "patchwork-upload-queue-production"
 max_batch_size    = 10
 max_batch_timeout = 30
 max_retries       = 3
-dead_letter_queue = "patchwork-upload-dlq"
+dead_letter_queue = "patchwork-upload-dlq-production"

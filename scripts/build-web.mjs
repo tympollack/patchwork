@@ -48,7 +48,7 @@ function toAssetPath(filePath) {
 }
 
 function validateTemplateFiles() {
-  for (const required of ['index.html', 'manifest.json', 'sw.js', '_headers', '_redirects']) {
+  for (const required of ['index.html', 'manifest.json', 'sw.js', '_headers']) {
     if (!fs.existsSync(path.join(publicDir, required))) {
       fail(`missing required public/${required}`);
     }
@@ -56,7 +56,7 @@ function validateTemplateFiles() {
 }
 
 function collectPrecacheAssets() {
-  const excluded = new Set(['/_headers', '/_redirects', '/sw.js']);
+  const excluded = new Set(['/_headers', '/sw.js']);
   return walkFiles(distDir)
     .map(toAssetPath)
     .filter((assetPath) => !excluded.has(assetPath))
@@ -110,7 +110,11 @@ function validateOutput() {
     fail('dist/index.html does not register the service worker');
   }
 
-  for (const required of ['_headers', '_redirects', 'manifest.json', 'sw.js', 'logo192.png', 'logo512.png']) {
+  if (fs.existsSync(path.join(distDir, '_redirects'))) {
+    fail('dist/_redirects must not be deployed; use Cloudflare Pages native SPA fallback');
+  }
+
+  for (const required of ['_headers', 'manifest.json', 'sw.js', 'logo192.png', 'logo512.png']) {
     if (!fs.existsSync(path.join(distDir, required))) {
       fail(`dist/${required} is missing after export`);
     }
@@ -119,6 +123,9 @@ function validateOutput() {
 
 validateTemplateFiles();
 runExpoExport();
+// expo export normally cleans dist/, but remove stale rewrites defensively:
+// Cloudflare Pages redirect rules can override real Metro/service-worker assets.
+fs.rmSync(path.join(distDir, '_redirects'), { force: true });
 const { assets, version } = renderServiceWorker();
 validateOutput();
 

@@ -45,6 +45,17 @@ To verify the notification:
 npx wrangler r2 bucket notification list patchwork-ports-stag
 ```
 
+### Production Upload Isolation
+Production must not consume the staging queue: Cloudflare Queues supports only one active consumer per queue, and the consumer deletes input objects after processing. Provision isolated production input resources before deploying `--env production`:
+```sh
+npx wrangler r2 bucket create patchwork-ports-prod-stag
+npx wrangler queues create patchwork-upload-queue-production
+npx wrangler queues create patchwork-upload-dlq-production
+npx wrangler r2 bucket notification create patchwork-ports-prod-stag --event-type object-create --queue patchwork-upload-queue-production
+npx wrangler r2 bucket cors set patchwork-ports-prod-stag --file r2-cors-production.json
+```
+The production Worker reads from `patchwork-ports-prod-stag` and promotes processed images into `patchwork-ports`. Staging continues to read from `patchwork-ports-stag` through `patchwork-upload-queue`.
+
 ### Wrangler Secrets (`wrangler secret put <NAME> --env production`)
 Configure these environment-specific secrets in Cloudflare for production:
 ```sh

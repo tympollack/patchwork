@@ -343,7 +343,7 @@ export default function CaptureScreen() {
         setTimeout(() => reject(new Error('Camera timeout — try again')), 10000)
       );
       const photo = await Promise.race([
-        cameraRef.current.takePictureAsync({ quality: cameraQuality, base64: false, exif: false }),
+        cameraRef.current.takePictureAsync({ quality: cameraQuality, base64: false, exif: false, imageType: 'jpg' }),
         timeout,
       ]);
 
