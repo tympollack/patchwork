@@ -28,10 +28,16 @@ const types = new Map([
 ]);
 
 function safeResolve(urlPath) {
-  const decoded = decodeURIComponent(urlPath.split('?')[0]);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath.split('?')[0]);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
   const normalized = path.normalize(decoded).replace(/^([/\\])+/, '');
   const filePath = path.join(distDir, normalized);
-  return filePath.startsWith(distDir) ? filePath : null;
+  return filePath === distDir || filePath.startsWith(distDir + path.sep) ? filePath : null;
 }
 
 export function createDistServer() {
@@ -41,7 +47,15 @@ export function createDistServer() {
       return;
     }
 
-    let filePath = safeResolve(new URL(req.url, 'http://localhost').pathname);
+    let pathname;
+    try {
+      pathname = new URL(req.url, 'http://localhost').pathname;
+    } catch {
+      res.writeHead(400).end('Bad request');
+      return;
+    }
+
+    let filePath = safeResolve(pathname);
     if (!filePath) {
       res.writeHead(403).end('Forbidden');
       return;

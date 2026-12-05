@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { canopyTokens } from '../src/theme/tokens';
@@ -68,5 +69,54 @@ describe('STORY-PW-CANOPY-UI-AND-AUDIT: shell and audit contract', () => {
     expect(read('src/shims/react-dom.js')).toContain('createPortal');
     expect(read('App.tsx')).toContain('EXPO_PUBLIC_UI_AUDIT_BYPASS');
     expect(read('App.tsx')).toContain('window.location.hostname');
+  });
+});
+
+describe('STORY-PW-CANOPY-UI-AND-AUDIT: review fixes', () => {
+  it('registers the patchwork:// scheme used by deep linking', () => {
+    expect(JSON.parse(read('app.json')).expo.scheme).toBe('patchwork');
+    expect(read('src/navigation/RootNavigator.tsx')).toContain("'patchwork://'");
+  });
+
+  it('gives the web Ledger filter ModalShell a fixed overlay and bounded scroll body', () => {
+    const ledger = read('src/components/LedgerScreen.tsx');
+    const html = read('public/index.html');
+    for (const cls of ['pw-modal-backdrop', 'pw-modal-dialog', 'pw-modal-header', 'pw-modal-body', 'pw-modal-footer']) {
+      expect(ledger).toContain(`"${cls}"`);
+      expect(html).toContain(`.${cls} {`);
+    }
+    expect(html).toMatch(/\.pw-modal-backdrop \{[^}]*position: fixed;/);
+    expect(html).toMatch(/\.pw-modal-dialog \{[^}]*max-height: 85dvh;/);
+    expect(html).toMatch(/\.pw-modal-body \{[^}]*overflow-y: auto;/);
+  });
+
+  it('passes a stable close callback to ModalShell so filter toggles keep focus', () => {
+    const ledger = read('src/components/LedgerScreen.tsx');
+    expect(ledger).toContain('const closeFilterModal = useCallback(');
+    expect(ledger).toContain('onClose={closeFilterModal}');
+  });
+
+  it('rejects malformed URL paths without crashing the PWA preview server', () => {
+    const script = `
+      import http from 'node:http';
+      import { createDistServer } from './scripts/serve-dist.mjs';
+      const server = createDistServer().listen(0, '127.0.0.1', async () => {
+        const { port } = server.address();
+        const get = (p) => new Promise((resolve, reject) => {
+          http.get({ host: '127.0.0.1', port, path: p }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+        });
+        const statuses = [await get('/%E0%A4%A'), await get('/%'), await get('/%00'), await get('/manifest.json.missing')];
+        console.log(JSON.stringify(statuses));
+        server.close();
+      });
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual([403, 403, 403, 404]);
   });
 });

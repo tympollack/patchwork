@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ScrollView,
   RefreshControl,
@@ -183,6 +183,8 @@ export default function LedgerScreen() {
     setExpandedId(expandedId === id ? null : id);
   };
 
+  const closeFilterModal = useCallback(() => setFilterModalVisible(false), []);
+
   const toggleFilter = (status: string) => {
     setSelectedFilters(prev =>
       prev.includes(status) ? prev.filter(f => f !== status) : [...prev, status]
@@ -281,15 +283,20 @@ export default function LedgerScreen() {
       {/* FILTER MODAL */}
       <ModalShell
         isOpen={filterModalVisible}
-        onClose={() => setFilterModalVisible(false)}
+        onClose={closeFilterModal}
         title="FILTER BY STATUS"
         subtitle="LEDGER VISIBILITY MATRIX"
         testID="ledger-filter-modal"
+        backdropClassName="pw-modal-backdrop"
+        className="pw-modal-dialog"
+        headerClassName="pw-modal-header"
+        bodyClassName="pw-modal-body"
+        footerClassName="pw-modal-footer"
         footer={(
           <HudButton
             label="CLOSE"
             tone="ghost"
-            onPress={() => setFilterModalVisible(false)}
+            onPress={closeFilterModal}
             style={styles.modalCloseButton}
           />
         )}
