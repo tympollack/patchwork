@@ -33,6 +33,10 @@ const TAB_ICONS: Record<string, FeatherName> = {
   Settings: 'settings',
 };
 
+const documentTitle = {
+  formatter: () => 'PatchWork Civic Verification',
+};
+
 export default function RootNavigator() {
   const insets = useSafeAreaInsets();
   const session = useAuthStore((s) => s.session);
@@ -46,14 +50,14 @@ export default function RootNavigator() {
 
   if (!session) {
     return (
-      <NavigationContainer theme={navTheme}>
+      <NavigationContainer theme={navTheme} documentTitle={documentTitle}>
         <AuthScreen />
       </NavigationContainer>
     );
   }
 
   return (
-    <NavigationContainer theme={navTheme}>
+    <NavigationContainer theme={navTheme} documentTitle={documentTitle}>
       <Tab.Navigator
         // Map is the primary launch screen per AGENTS.md requirements
         initialRouteName="Map"

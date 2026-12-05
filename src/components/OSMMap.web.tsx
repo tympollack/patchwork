@@ -1,0 +1,291 @@
+import React, { useEffect, useMemo, useRef } from 'react';
+import { StyleSheet, View } from 'react-native';
+import type { OSMMapProps } from './OSMMap';
+
+const VALID_STATUSES = ['pending', 'awaiting_verification', 'verified', 'denied', 'archived'];
+
+function finiteOrZero(value: number): number {
+  return isFinite(value) ? Number(value) : 0;
+}
+
+export default function OSMMapWeb({
+  initialLat,
+  initialLng,
+  markers = [],
+  hexagons = [],
+  h3MaskEnabled = true,
+  userLocation,
+  onMarkerPress,
+  onHexagonPress,
+  onCenterChange,
+}: OSMMapProps) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const isMapReadyRef = useRef(false);
+  const lastLayersPayloadRef = useRef('');
+
+  const sanitizedMarkers = useMemo(
+    () =>
+      markers.map((marker) => ({
+        id: String(marker.id).replace(/[^a-zA-Z0-9_-]/g, ''),
+        lat: finiteOrZero(marker.lat),
+        lng: finiteOrZero(marker.lng),
+        status: VALID_STATUSES.includes(marker.status ?? '') ? marker.status : 'pending',
+      })),
+    [markers]
+  );
+
+  const sanitizedHexagons = useMemo(
+    () =>
+      hexagons.map((hex) => ({
+        h3Index: String(hex.h3Index).replace(/[^a-f0-9]/gi, ''),
+        count: isFinite(hex.count) ? Number(hex.count) : 0,
+        boundary: Array.isArray(hex.boundary)
+          ? hex.boundary.map((coord) => [finiteOrZero(coord[0]), finiteOrZero(coord[1])])
+          : [],
+        center: [finiteOrZero(hex.center[0]), finiteOrZero(hex.center[1])],
+        style: {
+          color: String(hex.style?.color || '#00FFFF').replace(/[^#a-f0-9]/gi, ''),
+          weight: isFinite(hex.style?.weight) ? Number(hex.style.weight) : 1.5,
+          opacity: isFinite(hex.style?.opacity) ? Number(hex.style.opacity) : 0.9,
+          fillColor: String(hex.style?.fillColor || '#00FFFF').replace(/[^#a-f0-9]/gi, ''),
+          fillOpacity: isFinite(hex.style?.fillOpacity) ? Number(hex.style.fillOpacity) : 0.35,
+        },
+      })),
+    [hexagons]
+  );
+
+  const postToMap = (message: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage(message, '*');
+  };
+
+  const pushLayersUpdate = () => {
+    postToMap({
+      type: 'updateLayers',
+      hexagons: sanitizedHexagons,
+      markers: sanitizedMarkers,
+      maskEnabled: h3MaskEnabled,
+    });
+  };
+
+  const pushUserLocation = () => {
+    if (!userLocation) return;
+    postToMap({
+      type: 'updateUserLocation',
+      lat: finiteOrZero(userLocation.lat),
+      lng: finiteOrZero(userLocation.lng),
+      heading: isFinite(userLocation.heading) ? Number(userLocation.heading) % 360 : 0,
+    });
+  };
+
+  const mapHtml = useMemo(
+    () => `<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; width: 100%; background: #0A1128; overflow: hidden; }
+    #map { height: 100%; width: 100%; background: #0A1128; }
+    .user-marker {
+      background: #00FFFF;
+      border: 2px solid #6495ED;
+      border-radius: 50%;
+      width: 14px;
+      height: 14px;
+      box-shadow: 0 0 8px rgba(0, 255, 255, 0.9);
+    }
+    .user-direction {
+      background: #00FFFF;
+      width: 2px;
+      height: 12px;
+      position: absolute;
+      top: -12px;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    .hex-badge {
+      color: #00FFFF;
+      font-family: monospace;
+      font-size: 11px;
+      font-weight: bold;
+      text-align: center;
+      line-height: 20px;
+      text-shadow: 0 0 4px #0A1128, 0 0 8px #0A1128;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    const initialLat = ${finiteOrZero(initialLat)};
+    const initialLng = ${finiteOrZero(initialLng)};
+    const map = L.map('map', { zoomControl: false, attributionControl: false }).setView([initialLat, initialLng], 14);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+
+    setTimeout(() => {
+      const tileLayer = document.querySelector('.leaflet-layer');
+      if (tileLayer) {
+        tileLayer.style.filter = 'invert(100%) hue-rotate(180deg) brightness(88%) contrast(88%) saturate(0.6)';
+      }
+    }, 100);
+
+    function postToParent(payload) {
+      window.parent.postMessage(payload, '*');
+    }
+
+    function getMarkerStyle(status) {
+      if (status === 'denied') {
+        return { radius: 7, fillColor: 'transparent', color: '#FF5555', weight: 2, opacity: 1, fillOpacity: 0 };
+      }
+      if (status === 'awaiting_verification') {
+        return { radius: 7, fillColor: 'transparent', color: '#00FFFF', weight: 2, opacity: 1, fillOpacity: 0 };
+      }
+      if (status === 'verified' || status === 'synced') {
+        return { radius: 7, fillColor: '#00FFFF', color: '#00FFFF', weight: 1, opacity: 1, fillOpacity: 0.9 };
+      }
+      return { radius: 7, fillColor: 'transparent', color: '#00FFFF', weight: 2, opacity: 0.65, fillOpacity: 0 };
+    }
+
+    const activeLayers = [];
+    let userMarker = null;
+
+    function clearDataLayers() {
+      while (activeLayers.length > 0) {
+        map.removeLayer(activeLayers.pop());
+      }
+    }
+
+    function renderHexagons(hexList) {
+      hexList.forEach((hex) => {
+        if (!hex.boundary || hex.boundary.length === 0) return;
+        const polygon = L.polygon(hex.boundary, hex.style).addTo(map);
+        polygon.on('click', () => postToParent({ type: 'hexPress', h3Index: hex.h3Index, count: hex.count }));
+        activeLayers.push(polygon);
+
+        const badgeIcon = L.divIcon({
+          className: 'h3-hex-badge-container',
+          html: '<div class="hex-badge">' + (typeof hex.count === 'number' ? hex.count : '') + '</div>',
+          iconSize: [20, 20],
+          iconAnchor: [10, 10]
+        });
+        const badge = L.marker(hex.center, { icon: badgeIcon, interactive: false }).addTo(map);
+        activeLayers.push(badge);
+      });
+    }
+
+    function renderMarkers(markerList) {
+      markerList.forEach((marker) => {
+        const circle = L.circleMarker([marker.lat, marker.lng], getMarkerStyle(marker.status)).addTo(map);
+        circle.on('click', () => postToParent({ type: 'markerPress', id: marker.id }));
+        activeLayers.push(circle);
+      });
+    }
+
+    function updateLayers(hexagons, markers, maskEnabled) {
+      clearDataLayers();
+      if (maskEnabled) {
+        if (hexagons && hexagons.length > 0) renderHexagons(hexagons);
+      } else {
+        renderMarkers(markers || []);
+      }
+    }
+
+    function updateUserLocation(lat, lng, heading) {
+      if (userMarker) map.removeLayer(userMarker);
+      const userIcon = L.divIcon({
+        className: 'user-marker-container',
+        html: '<div class="user-marker" style="transform: rotate(' + heading + 'deg);"><div class="user-direction"></div></div>',
+        iconSize: [14, 26],
+        iconAnchor: [7, 13]
+      });
+      userMarker = L.marker([lat, lng], { icon: userIcon }).addTo(map);
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'updateLayers') {
+        updateLayers(event.data.hexagons, event.data.markers, event.data.maskEnabled);
+      } else if (event.data.type === 'updateUserLocation') {
+        updateUserLocation(event.data.lat, event.data.lng, event.data.heading);
+      }
+    });
+
+    map.on('moveend', () => {
+      const center = map.getCenter();
+      postToParent({ type: 'centerChange', lat: center.lat, lng: center.lng });
+    });
+
+    const center = map.getCenter();
+    postToParent({ type: 'mapReady', lat: center.lat, lng: center.lng });
+  </script>
+</body>
+</html>`,
+    [initialLat, initialLng]
+  );
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'mapReady') {
+        isMapReadyRef.current = true;
+        if (onCenterChange && typeof data.lat === 'number' && typeof data.lng === 'number') {
+          onCenterChange({ lat: data.lat, lng: data.lng });
+        }
+        pushLayersUpdate();
+        pushUserLocation();
+      } else if (data.type === 'centerChange' && onCenterChange) {
+        onCenterChange({ lat: data.lat, lng: data.lng });
+      } else if (data.type === 'markerPress' && onMarkerPress) {
+        onMarkerPress(String(data.id || ''));
+      } else if (data.type === 'hexPress' && onHexagonPress) {
+        onHexagonPress(String(data.h3Index || ''));
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  });
+
+  useEffect(() => {
+    if (!isMapReadyRef.current) return;
+    const payloadKey = `${JSON.stringify(sanitizedHexagons)}|${JSON.stringify(sanitizedMarkers)}|${h3MaskEnabled}`;
+    if (payloadKey === lastLayersPayloadRef.current) return;
+    lastLayersPayloadRef.current = payloadKey;
+    pushLayersUpdate();
+  }, [sanitizedHexagons, sanitizedMarkers, h3MaskEnabled]);
+
+  useEffect(() => {
+    if (!isMapReadyRef.current) return;
+    pushUserLocation();
+  }, [userLocation]);
+
+  return (
+    <View style={styles.container} testID="osm-map-view">
+      <iframe
+        ref={iframeRef}
+        title="PatchWork OpenStreetMap viewport"
+        srcDoc={mapHtml}
+        sandbox="allow-scripts"
+        style={{
+          border: 0,
+          flex: 1,
+          width: '100%',
+          height: '100%',
+          background: '#0A1128',
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+});

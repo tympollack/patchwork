@@ -45,16 +45,27 @@ To verify the notification:
 npx wrangler r2 bucket notification list patchwork-ports-stag
 ```
 
-### Wrangler Secrets (`wrangler secret put <NAME>`)
-Configure these secrets in Cloudflare for production:
+### Production Upload Isolation
+Production must not consume the staging queue: Cloudflare Queues supports only one active consumer per queue, and the consumer deletes input objects after processing. Provision isolated production input resources before deploying `--env production`:
+```sh
+npx wrangler r2 bucket create patchwork-ports-prod-stag
+npx wrangler queues create patchwork-upload-queue-production
+npx wrangler queues create patchwork-upload-dlq-production
+npx wrangler r2 bucket notification create patchwork-ports-prod-stag --event-type object-create --queue patchwork-upload-queue-production
+npx wrangler r2 bucket cors set patchwork-ports-prod-stag --file r2-cors-production.json
+```
+The production Worker reads from `patchwork-ports-prod-stag` and promotes processed images into `patchwork-ports`. Staging continues to read from `patchwork-ports-stag` through `patchwork-upload-queue`.
+
+### Wrangler Secrets (`wrangler secret put <NAME> --env production`)
+Configure these environment-specific secrets in Cloudflare for production:
 ```sh
 cd workers/patchwork-upload-processor
-npx wrangler secret put SUPABASE_URL
-npx wrangler secret put SUPABASE_SERVICE_KEY
-npx wrangler secret put R2_ACCOUNT_ID
-npx wrangler secret put R2_ACCESS_KEY_ID
-npx wrangler secret put R2_SECRET_ACCESS_KEY
-npx wrangler secret put CRON_SECRET
+npx wrangler secret put SUPABASE_URL --env production
+npx wrangler secret put SUPABASE_SERVICE_KEY --env production
+npx wrangler secret put R2_ACCOUNT_ID --env production
+npx wrangler secret put R2_ACCESS_KEY_ID --env production
+npx wrangler secret put R2_SECRET_ACCESS_KEY --env production
+npx wrangler secret put CRON_SECRET --env production
 ```
 
 ---
@@ -76,9 +87,18 @@ npm run dev
 
 ## Deployment
 
-Deploy the worker to Cloudflare:
+Deploy the staging/default worker to Cloudflare:
 ```sh
 npm run worker:deploy  # (from repository root)
 # or
-npm run deploy         # (inside workers/patchwork-upload-processor)
+npm run deploy:staging # (inside workers/patchwork-upload-processor)
 ```
+
+Deploy the explicit production environment (branded as `https://patchwork-api.sunshade.icu`):
+```sh
+npm run worker:deploy:production  # (from repository root)
+# or
+npm run deploy:production         # (inside workers/patchwork-upload-processor)
+```
+
+The production environment is named `patchwork-upload-processor-production` by Wrangler's environment naming rules. Its public API hostname is independent of that Worker name because `patchwork-api.sunshade.icu` is configured as a custom domain in `wrangler.toml`.

@@ -94,6 +94,7 @@ export function getCorsHeaders(request: Request, env: Env): Record<string, strin
     const defaultOrigins = [
       'https://patchwork-stag.sunshade.icu',
       'https://patchwork.sunshade.icu',
+      'https://patchwork.pages.dev',
       'http://localhost:3000',
       'http://localhost:8081',
     ];

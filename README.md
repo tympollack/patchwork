@@ -287,6 +287,82 @@ To extend this MVP:
 6. **Metadata Display**: Show EXIF data from captured images
 7. **Dark Mode**: Add theme support
 
+## ☁️ Cloudflare Pages PWA Deployment
+
+The Expo web client is configured as a Metro single-page application with installable PWA metadata and offline caching. Browser offline reports use verifier-scoped transactional IndexedDB records rather than a shared whole-database snapshot, so concurrent tabs do not overwrite each other and one verifier's saved reports are not exposed to another account on the same browser profile.
+
+```bash
+# Build the production web bundle into dist/
+npm run build:web
+
+# Build and deploy to the Cloudflare Pages project named "patchwork"
+npm run deploy:web
+
+# Explicit production deployment (main branch metadata)
+npm run deploy:web:production
+```
+
+Production Cloudflare resources:
+
+- **PWA hostname:** `https://patchwork.sunshade.icu`
+- **Pages project:** `patchwork`
+- **Worker production environment:** `workers/patchwork-upload-processor --env production`
+- **Worker API custom domain:** `https://patchwork-api.sunshade.icu`
+
+First-time production setup (requires Cloudflare authentication and is intentionally not part of local validation):
+
+```bash
+# Create the Pages project once, then attach patchwork.sunshade.icu in Pages -> Custom domains
+npx wrangler pages project create patchwork --production-branch main
+
+# Create production-isolated upload resources. Production must not share the
+# staging input bucket or queue because a queue supports only one active consumer.
+npx wrangler r2 bucket create patchwork-ports-prod-stag
+npx wrangler queues create patchwork-upload-queue-production
+npx wrangler queues create patchwork-upload-dlq-production
+npx wrangler r2 bucket notification create patchwork-ports-prod-stag --event-type object-create --queue patchwork-upload-queue-production
+npx wrangler r2 bucket cors set patchwork-ports-prod-stag --file workers/patchwork-upload-processor/r2-cors-production.json
+
+# Environment-specific Worker secrets must be written with --env production
+cd workers/patchwork-upload-processor
+npx wrangler secret put SUPABASE_URL --env production
+npx wrangler secret put SUPABASE_SERVICE_KEY --env production
+npx wrangler secret put R2_ACCOUNT_ID --env production
+npx wrangler secret put R2_ACCESS_KEY_ID --env production
+npx wrangler secret put R2_SECRET_ACCESS_KEY --env production
+npx wrangler secret put CRON_SECRET --env production
+cd ../..
+
+# Deploy the production Worker and Pages PWA
+npm run worker:deploy:production
+npm run deploy:web:production
+```
+
+The production Worker configuration is explicit in `workers/patchwork-upload-processor/wrangler.toml` because Wrangler does not inherit `vars` or resource bindings into named environments. Staging uses `patchwork-ports-stag`, `patchwork-upload-queue`, and `patchwork-upload-dlq`. Production uses the isolated input bucket `patchwork-ports-prod-stag`, `patchwork-upload-queue-production`, and `patchwork-upload-dlq-production`, then promotes processed objects into the shared production bucket `patchwork-ports`. The staging and production input buckets emit object-create notifications only to their own environment's queue.
+
+Cloudflare Pages build settings:
+
+- **Build command:** `npm run build:web`
+- **Build output directory:** `dist`
+- **Functions directory:** `functions` (automatically detected by Pages)
+
+The export includes:
+
+- Cloudflare Pages' built-in SPA fallback for unmatched routes; no catch-all `_redirects` rule is used because Pages redirect rules can override real static assets. Do not add a top-level `404.html`, which would disable that fallback.
+- `public/_headers` for immutable hashed Metro asset caching and no-store API/service-worker behavior
+- `public/manifest.json` plus generated PatchWork icons for installability
+- `public/sw.js`, post-processed during build with a content-addressed precache manifest
+- `functions/api/[[path]].js`, a same-origin `/api/*` proxy to the consolidated upload Worker
+
+Set these environment variables in Cloudflare Pages as needed:
+
+- `EXPO_PUBLIC_SUPABASE_URL`
+- `EXPO_PUBLIC_SUPABASE_ANON_KEY`
+- `PATCHWORK_WORKER_ORIGIN` (optional upstream override; defaults to `https://patchwork-api.sunshade.icu`)
+- `EXPO_PUBLIC_WORKER_URL` (optional native/dev client override; deployed PWAs use same-origin `/api` when unset)
+
+R2/CORS parity is covered by `npm run verify:r2` for live credentials and by the Worker unit tests for the presigned `PUT` response contract (`upload_id`, `presigned_url`, `object_key`, `method`, and `required_headers`).
+
 ## 📄 License
 
 This project is part of the PatchWork application suite.

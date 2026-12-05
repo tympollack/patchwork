@@ -3,7 +3,7 @@ import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
 import * as FileSystem from 'expo-file-system';
 import { useState, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, Alert, TouchableOpacity, Image } from 'react-native';
+import { StyleSheet, Text, View, Alert, TouchableOpacity, Image, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -23,6 +23,7 @@ async function requestPresignedUrl(
   presigned_url: string;
   object_key: string;
   upload_id: string;
+  required_headers?: Record<string, string>;
 }> {
   console.log(`[S3_DIAG] requesting presigned URL from ${apiBase}/api/ports/request-upload`);
   const controller = new AbortController();
@@ -54,7 +55,12 @@ async function requestPresignedUrl(
   return data;
 }
 
-async function uploadImageToS3(presignedUrl: string, imageUri: string, timeoutMs = 30000): Promise<void> {
+async function uploadImageToS3(
+  presignedUrl: string,
+  imageUri: string,
+  requiredHeaders: Record<string, string> = { 'Content-Type': 'image/jpeg' },
+  timeoutMs = 30000
+): Promise<void> {
   // ---------------------------------------------------------------------------
   // Diagnostic: determine image source type and inspect file on disk
   // ---------------------------------------------------------------------------
@@ -105,48 +111,78 @@ async function uploadImageToS3(presignedUrl: string, imageUri: string, timeoutMs
   // ---------------------------------------------------------------------------
   const requestHeaders: Record<string, string> = {
     'Content-Type': 'image/jpeg',
+    ...requiredHeaders,
   };
-  console.log(`[S3_DIAG] S3 PUT request | url: ${presignedUrl.slice(0, 120)}... | timeout: ${timeoutMs}ms | headers: ${JSON.stringify(requestHeaders)} | fileSize: ${fileSize} bytes | uploadType: BINARY_CONTENT`);
+  console.log(`[S3_DIAG] S3 PUT request | url: ${presignedUrl.slice(0, 120)}... | timeout: ${timeoutMs}ms | headers: ${JSON.stringify(requestHeaders)} | fileSize: ${fileSize} bytes | platform: ${Platform.OS}`);
 
-  let uploadResult: any;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    // Use AbortController so a timeout actually *cancels* the PUT request rather
-    // than just racing past it. Promise.race leaves uploadAsync running in the
-    // background which can cause overlapping uploads on retry.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      uploadResult = await (FileSystem as any).uploadAsync(presignedUrl, imageUri, {
-        httpMethod: 'PUT',
-        uploadType: (FileSystem as any).FileSystemUploadType?.BINARY_CONTENT ?? 0,
-        headers: requestHeaders,
-        // expo-file-system v17+ respects cancelToken via task ref; signal is the
-        // standard Web API equivalent passed for forward-compatibility.
+    if (Platform.OS === 'web') {
+      const sourceResponse = await fetch(imageUri, { signal: controller.signal });
+      if (!sourceResponse.ok) {
+        throw new Error(`Unable to read web camera capture: HTTP ${sourceResponse.status}`);
+      }
+      const imageBlob = await sourceResponse.blob();
+      const response = await fetch(presignedUrl, {
+        method: 'PUT',
+        headers: {
+          ...requestHeaders,
+          'Content-Type': requestHeaders['Content-Type'] || imageBlob.type || 'image/jpeg',
+        },
+        body: imageBlob,
         signal: controller.signal,
       });
-    } finally {
-      clearTimeout(timer);
+
+      console.log(`[S3_DIAG] S3 PUT response | status: ${response.status}`);
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        throw new Error(`S3 upload failed: ${response.status} ${errorBody.slice(0, 120)}`);
+      }
+    } else {
+      // Use AbortController so a timeout actually *cancels* the PUT request rather
+      // than just racing past it. Promise.race leaves uploadAsync running in the
+      // background which can cause overlapping uploads on retry.
+      let uploadResult: any;
+      try {
+        uploadResult = await (FileSystem as any).uploadAsync(presignedUrl, imageUri, {
+          httpMethod: 'PUT',
+          uploadType: (FileSystem as any).FileSystemUploadType?.BINARY_CONTENT ?? 0,
+          headers: requestHeaders,
+          // expo-file-system v17+ respects cancelToken via task ref; signal is the
+          // standard Web API equivalent passed for forward-compatibility.
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      console.log(`[S3_DIAG] S3 PUT response | status: ${uploadResult.status}`);
+      console.log(`[S3_DIAG] S3 PUT response headers: ${JSON.stringify(uploadResult.headers)}`);
+      if (uploadResult.body) {
+        console.log(`[S3_DIAG] S3 PUT response body: ${uploadResult.body.slice(0, 500)}`);
+      }
+
+      if (uploadResult.status < 200 || uploadResult.status >= 300) {
+        throw new Error(`S3 upload failed: ${uploadResult.status} ${uploadResult.body?.slice(0, 120) ?? ''}`);
+      }
     }
   } catch (uploadError) {
     const err = uploadError as Error;
     console.error(`[S3_DIAG] uploadAsync threw: name=${err.name} | message=${err.message}`);
-    if (err.message?.toLowerCase().includes('timeout')) {
+    if (err.name === 'AbortError' || err.message?.toLowerCase().includes('timeout')) {
       throw new Error(`Upload timed out after ${timeoutMs}ms — check network connection`);
     }
     if (err.message?.includes('Network request failed')) {
       throw new Error('Network request failed — device cannot reach S3 endpoint');
     }
+    if (err.message?.startsWith('S3 upload failed:')) {
+      throw err;
+    }
     throw new Error(`S3 upload network error: ${err.message}`);
-  }
-
-  console.log(`[S3_DIAG] S3 PUT response | status: ${uploadResult.status}`);
-  console.log(`[S3_DIAG] S3 PUT response headers: ${JSON.stringify(uploadResult.headers)}`);
-  if (uploadResult.body) {
-    console.log(`[S3_DIAG] S3 PUT response body: ${uploadResult.body.slice(0, 500)}`);
-  }
-
-  if (uploadResult.status < 200 || uploadResult.status >= 300) {
-    throw new Error(`S3 upload failed: ${uploadResult.status} ${uploadResult.body?.slice(0, 120) ?? ''}`);
+  } finally {
+    clearTimeout(timer);
   }
 
   console.log('[S3_DIAG] S3 upload completed successfully');
@@ -160,6 +196,7 @@ async function uploadImageToS3(presignedUrl: string, imageUri: string, timeoutMs
 async function uploadWithRetry(
   presignedUrl: string,
   imageUri: string,
+  requiredHeaders?: Record<string, string>,
   maxAttempts = 3,
   onAttempt?: (attempt: number) => void
 ): Promise<void> {
@@ -169,7 +206,7 @@ async function uploadWithRetry(
     onAttempt?.(attempt);
     console.log(`[S3_DIAG] uploadWithRetry attempt ${attempt}/${maxAttempts}`);
     try {
-      await uploadImageToS3(presignedUrl, imageUri);
+      await uploadImageToS3(presignedUrl, imageUri, requiredHeaders);
       return; // success
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -241,10 +278,11 @@ export default function CaptureScreen() {
     setPreviewUri(uri);
     startUploadTimer();
     let presigned_url: string;
+    let requiredHeaders: Record<string, string> | undefined;
     try {
       const session = useAuthStore.getState().session;
       const token = session?.access_token ?? null;
-      ({ presigned_url } = await requestPresignedUrl(apiBase, { latitude, longitude }, token));
+      ({ presigned_url, required_headers: requiredHeaders } = await requestPresignedUrl(apiBase, { latitude, longitude }, token));
     } catch (netError) {
       const msg = netError instanceof Error ? netError.message : 'Network unavailable';
       console.error(`[S3_DIAG] handleUpload presigned URL failed: ${msg}`);
@@ -254,7 +292,7 @@ export default function CaptureScreen() {
       return;
     }
     try {
-      await uploadWithRetry(presigned_url, uri, 3, (attempt) => {
+      await uploadWithRetry(presigned_url, uri, requiredHeaders, 3, (attempt) => {
         setPhase('uploading');
         // attempt count surfaced via uploadElapsed label below
         console.log(`[S3_DIAG] upload attempt ${attempt}/3`);
@@ -305,7 +343,7 @@ export default function CaptureScreen() {
         setTimeout(() => reject(new Error('Camera timeout — try again')), 10000)
       );
       const photo = await Promise.race([
-        cameraRef.current.takePictureAsync({ quality: cameraQuality, base64: false, exif: false }),
+        cameraRef.current.takePictureAsync({ quality: cameraQuality, base64: false, exif: false, imageType: 'jpg' }),
         timeout,
       ]);
 

@@ -44,7 +44,18 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single",
+      "name": "PatchWork Civic Verification",
+      "shortName": "PatchWork",
+      "lang": "en",
+      "scope": "/",
+      "startUrl": "/",
+      "display": "standalone",
+      "orientation": "portrait",
+      "themeColor": "#0A1128",
+      "backgroundColor": "#0A1128"
     }
   }
 }
