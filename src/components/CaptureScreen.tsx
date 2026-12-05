@@ -7,6 +7,9 @@ import { StyleSheet, Text, View, Alert, TouchableOpacity, Image, Platform } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAuthStore } from '../store/useAuthStore';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import StatusPill from './ui/StatusPill';
 
 interface CaptureResult {
   imageUri: string;
@@ -387,13 +390,16 @@ export default function CaptureScreen() {
   if (!cameraPermission.granted) {
     return (
       <View style={styles.permContainer}>
-        <View testID="perm-card" style={styles.permCard}>
+        <HudCard testID="perm-card" style={styles.permCard}>
           <Text style={styles.permLabel}>// CAMERA ACCESS REQUIRED</Text>
           <Text style={styles.permSub}>This module requires hardware sensor access to function.</Text>
-          <TouchableOpacity style={styles.primaryBtn} onPress={requestCameraPermission} activeOpacity={0.75}>
-            <Text style={styles.primaryBtnText}>GRANT PERMISSION</Text>
-          </TouchableOpacity>
-        </View>
+          <HudButton
+            label="GRANT PERMISSION"
+            tone="primary"
+            onPress={async () => { await requestCameraPermission(); }}
+            style={styles.permissionButton}
+          />
+        </HudCard>
       </View>
     );
   }
@@ -458,11 +464,13 @@ export default function CaptureScreen() {
       {previewUri && (
         <View style={styles.previewOverlay}>
           <Image source={{ uri: previewUri }} style={styles.previewImage} resizeMode="cover" />
-          <View style={styles.previewBadge}>
-            <Text style={styles.previewBadgeText}>
-              {phase === 'locating' ? 'ACQUIRING GPS...' : `UPLOADING... (${uploadElapsed}s)`}
-            </Text>
-          </View>
+          <StatusPill
+            label={phase === 'locating' ? 'ACQUIRING GPS...' : `UPLOADING... (${uploadElapsed}s)`}
+            tone="telemetry"
+            pulse
+            style={styles.previewBadge}
+            textStyle={styles.previewBadgeText}
+          />
         </View>
       )}
     </View>
@@ -553,9 +561,6 @@ const styles = StyleSheet.create({
   previewImage: { flex: 1 },
   previewBadge: {
     position: 'absolute', bottom: 52, alignSelf: 'center',
-    backgroundColor: 'rgba(10, 17, 40, 0.88)',
-    borderWidth: 1, borderColor: '#00FFFF',
-    paddingHorizontal: 18, paddingVertical: 8,
   },
   previewBadgeText: {
     fontFamily: 'monospace', fontSize: 11, color: '#00FFFF', letterSpacing: 1.5,
@@ -572,12 +577,9 @@ const styles = StyleSheet.create({
   },
   permLabel: { fontFamily: 'monospace', fontSize: 12, color: '#6495ED', letterSpacing: 1 },
   permSub: { fontSize: 12, color: '#6495ED', textAlign: 'center' },
-  primaryBtn: {
-    backgroundColor: '#00FFFF',
-    paddingVertical: 12, paddingHorizontal: 32, borderRadius: 4, marginTop: 4,
-  },
-  primaryBtnText: {
-    fontFamily: 'monospace', fontSize: 12, color: '#0A1128', fontWeight: '700', letterSpacing: 1,
+  permissionButton: {
+    minWidth: 180,
+    marginTop: 4,
   },
   termText: { fontFamily: 'monospace', fontSize: 12, color: '#6495ED' },
 });

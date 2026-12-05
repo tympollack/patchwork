@@ -71,7 +71,7 @@ jest.mock('react-native/Libraries/Utilities/Platform', () => ({
 
 import LedgerScreen from '../src/components/LedgerScreen';
 
-const VIEWPORT_PRESETS: ViewportPreset[] = ['compact', 'standard', 'wide'];
+const VIEWPORT_PRESETS: ViewportPreset[] = ['compact', 'auditMobile', 'standard', 'wide'];
 
 describe('LedgerScreen', () => {
   beforeEach(() => {

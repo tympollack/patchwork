@@ -1,6 +1,9 @@
 import React from 'react';
 import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { H3HexagonCell } from '../types/h3';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import StatusPill from './ui/StatusPill';
 
 export interface H3HexagonCardProps {
   hexagon: H3HexagonCell;
@@ -13,7 +16,7 @@ export default function H3HexagonCard({ hexagon, onClose }: H3HexagonCardProps) 
   const deniedCount = hexagon.statuses.denied || 0;
 
   return (
-    <View style={styles.card} testID="h3-hexagon-card">
+    <HudCard style={styles.card} testID="h3-hexagon-card">
       {/* Header bar */}
       <View style={styles.header}>
         <View style={styles.headerLeft}>
@@ -68,19 +71,28 @@ export default function H3HexagonCard({ hexagon, onClose }: H3HexagonCardProps) 
 
       {/* Status Breakdown */}
       <View style={styles.breakdownRow}>
-        <View style={styles.statusPill}>
-          <Text style={styles.statusCount}>{verifiedCount}</Text>
-          <Text style={styles.statusLabel}>VERIFIED</Text>
-        </View>
-        <View style={styles.statusPill}>
-          <Text style={[styles.statusCount, { color: '#00FFFF' }]}>{pendingCount}</Text>
-          <Text style={styles.statusLabel}>PENDING</Text>
-        </View>
+        <StatusPill
+          label={`${verifiedCount} VERIFIED`}
+          tone="success"
+          statusDot={false}
+          style={styles.statusBadge}
+          textStyle={styles.statusBadgeText}
+        />
+        <StatusPill
+          label={`${pendingCount} PENDING`}
+          tone="telemetry"
+          statusDot={false}
+          style={styles.statusBadge}
+          textStyle={styles.statusBadgeText}
+        />
         {deniedCount > 0 && (
-          <View style={styles.statusPill}>
-            <Text style={[styles.statusCount, { color: '#FF5555' }]}>{deniedCount}</Text>
-            <Text style={styles.statusLabel}>FLAGGED</Text>
-          </View>
+          <StatusPill
+            label={`${deniedCount} FLAGGED`}
+            tone="error"
+            statusDot={false}
+            style={styles.statusBadge}
+            textStyle={styles.statusBadgeText}
+          />
         )}
       </View>
 
@@ -93,10 +105,13 @@ export default function H3HexagonCard({ hexagon, onClose }: H3HexagonCardProps) 
       </View>
 
       {/* Action button */}
-      <TouchableOpacity style={styles.dismissBtn} onPress={onClose} activeOpacity={0.75}>
-        <Text style={styles.dismissBtnText}>DISMISS CELL INSPECTION</Text>
-      </TouchableOpacity>
-    </View>
+      <HudButton
+        label="DISMISS CELL INSPECTION"
+        tone="ghost"
+        onPress={onClose}
+        style={styles.dismissBtn}
+      />
+    </HudCard>
   );
 }
 
@@ -136,7 +151,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeBtn: {
-    padding: 4,
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginLeft: 8,
   },
   closeBtnText: {
@@ -226,30 +244,13 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12,
   },
-  statusPill: {
+  statusBadge: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
+    alignSelf: 'stretch',
     justifyContent: 'center',
-    backgroundColor: '#0F1B3B',
-    borderWidth: 1,
-    borderColor: '#1E2D5A',
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    gap: 6,
   },
-  statusCount: {
-    fontFamily: 'monospace',
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#34D399',
-  },
-  statusLabel: {
-    fontFamily: 'sans-serif',
-    fontSize: 9,
-    fontWeight: '600',
-    color: '#6495ED',
-    letterSpacing: 0.5,
+  statusBadgeText: {
+    textAlign: 'center',
   },
   privacyNotice: {
     borderLeftWidth: 2,
@@ -264,17 +265,6 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
   dismissBtn: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: '#6495ED',
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  dismissBtnText: {
-    fontFamily: 'sans-serif',
-    fontSize: 11,
-    fontWeight: 'bold',
-    color: '#00FFFF',
-    letterSpacing: 1,
+    width: '100%',
   },
 });

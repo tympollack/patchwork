@@ -1,4 +1,4 @@
-import { StyleSheet, View, TouchableOpacity, Text } from 'react-native';
+import { StyleSheet, View, Text } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
@@ -11,6 +11,9 @@ import TrustPopupCard, { TrustNodeData } from './TrustPopupCard';
 import H3HexagonCard from './H3HexagonCard';
 import { aggregateNodesToH3Hexagons } from '../utils/h3Spatial';
 import { H3HexagonCell } from '../types/h3';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import StatusPill from './ui/StatusPill';
 
 
 export default function MapScreen() {
@@ -158,19 +161,18 @@ export default function MapScreen() {
 
       {/* Privacy Mask Toggle Pill (Top-Right) */}
       <View style={[styles.maskToggleWrap, { top: insets.top + 12 }]}>
-        <TouchableOpacity
-          style={[styles.maskToggleBtn, h3PrivacyMask && styles.maskToggleBtnActive]}
+        <HudButton
+          label={h3PrivacyMask ? '⬡ H3 MASK: ON' : '📍 PINS: RAW'}
+          tone="ghost"
+          size="sm"
           onPress={() => {
             haptic(Haptics.ImpactFeedbackStyle.Medium);
             settings.set({ h3PrivacyMask: !h3PrivacyMask });
           }}
-          activeOpacity={0.8}
           testID="h3-privacy-toggle"
-        >
-          <Text style={[styles.maskToggleText, h3PrivacyMask && styles.maskToggleTextActive]}>
-            {h3PrivacyMask ? '⬡ H3 MASK: ON' : '📍 PINS: RAW'}
-          </Text>
-        </TouchableOpacity>
+          style={[styles.maskToggleBtn, h3PrivacyMask && styles.maskToggleBtnActive]}
+          textStyle={h3PrivacyMask ? styles.maskToggleTextActive : styles.maskToggleText}
+        />
       </View>
 
       {/* Manual mode crosshair — centered, non-interactive */}
@@ -193,9 +195,13 @@ export default function MapScreen() {
 
       {/* Confirmation toast */}
       {showConfirm && (
-        <View style={styles.confirmToast}>
-          <Text style={styles.confirmText}>{toastMsg}</Text>
-        </View>
+        <StatusPill
+          label={toastMsg}
+          tone={toastMsg.includes('ERROR') ? 'error' : 'telemetry'}
+          pulse={!toastMsg.includes('ERROR')}
+          style={styles.confirmToast}
+          textStyle={styles.confirmText}
+        />
       )}
 
       {/* TrustPopupCard — shown when a map node is tapped */}
@@ -213,14 +219,18 @@ export default function MapScreen() {
       )}
 
       {/* HUD action plate — hidden while a node card or hex card is open */}
-      {!selectedNode && !selectedHexagon && <View style={styles.hudPlate}>
+      {!selectedNode && !selectedHexagon && <HudCard style={styles.hudPlate}>
         {mode === 'idle' ? (
           <>
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleQuick} activeOpacity={0.75}>
-              <Text style={styles.primaryBtnText}>ONE-TAP CAPTURE</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
+            <HudButton
+              label="ONE-TAP CAPTURE"
+              tone="primary"
+              onPress={handleQuick}
+              style={styles.actionButton}
+            />
+            <HudButton
+              label="MANUAL PIN"
+              tone="secondary"
               onPress={() => {
                 setMode('manual');
                 setManualCoord({
@@ -228,29 +238,29 @@ export default function MapScreen() {
                   long: mapCenterRef.current.lng,
                 });
               }}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.secondaryBtnText}>MANUAL PIN</Text>
-            </TouchableOpacity>
+              style={styles.actionButton}
+            />
           </>
         ) : (
           <>
             <Text style={styles.warningText}>
               WARN: Inaccurate remote reporting negatively impacts your Verifier Trust Score.
             </Text>
-            <TouchableOpacity style={styles.primaryBtn} onPress={confirmManual} activeOpacity={0.75}>
-              <Text style={styles.primaryBtnText}>CONFIRM PIN</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.cancelBtn}
+            <HudButton
+              label="CONFIRM PIN"
+              tone="primary"
+              onPress={confirmManual}
+              style={styles.actionButton}
+            />
+            <HudButton
+              label="CANCEL"
+              tone="danger"
               onPress={() => { setMode('idle'); setManualCoord(null); }}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.cancelBtnText}>CANCEL</Text>
-            </TouchableOpacity>
+              style={styles.actionButton}
+            />
           </>
         )}
-      </View>}
+      </HudCard>}
     </View>
   );
 }
@@ -327,35 +337,12 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: '#6495ED',
     padding: 16, gap: 10,
   },
-  primaryBtn: {
-    backgroundColor: '#00FFFF',
-    paddingVertical: 13, alignItems: 'center', borderRadius: 4,
-  },
-  primaryBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#0A1128', fontWeight: '700', letterSpacing: 2,
-  },
-  secondaryBtn: {
-    borderWidth: 1, borderColor: '#6495ED',
-    paddingVertical: 11, alignItems: 'center', borderRadius: 4,
-  },
-  secondaryBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#6495ED', letterSpacing: 2,
-  },
-  cancelBtn: {
-    borderWidth: 1, borderColor: '#FF5555',
-    paddingVertical: 11, alignItems: 'center', borderRadius: 4,
-  },
-  cancelBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#FF5555', letterSpacing: 2,
-  },
+  actionButton: { width: '100%' },
   warningText: {
     fontFamily: 'monospace', fontSize: 9, color: '#6495ED', textAlign: 'center', letterSpacing: 0.3,
   },
   confirmToast: {
     position: 'absolute', top: 56, alignSelf: 'center',
-    backgroundColor: 'rgba(0, 255, 255, 0.15)',
-    borderWidth: 1, borderColor: '#00FFFF',
-    paddingHorizontal: 16, paddingVertical: 8,
   },
   confirmText: {
     fontFamily: 'monospace', fontSize: 11, color: '#00FFFF', letterSpacing: 1, fontWeight: '700',
@@ -366,12 +353,8 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   maskToggleBtn: {
-    backgroundColor: 'rgba(10, 17, 40, 0.92)',
-    borderWidth: 1,
-    borderColor: '#6495ED',
+    backgroundColor: 'rgba(17, 24, 39, 0.92)',
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 4,
   },
   maskToggleBtnActive: {
     borderColor: '#00FFFF',

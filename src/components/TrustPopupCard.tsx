@@ -18,7 +18,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { AtmosphericBadge, GlassCard } from '@digitalcanopy/ui';
+import { AtmosphericBadge } from '@digitalcanopy/ui';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -106,7 +108,8 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
   };
 
   return (
-    <Animated.View style={[styles.card, { transform: [{ translateY }], opacity }]}>
+    <Animated.View style={{ transform: [{ translateY }], opacity }}>
+      <HudCard style={styles.card}>
 
       {/* ── HEADER ────────────────────────────────────────────────────────── */}
       <View style={styles.header}>
@@ -172,20 +175,21 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
           <Text style={styles.hashText} selectable>
             {truncateHash(node.verification_hash)}
           </Text>
-          <TouchableOpacity
-            style={[styles.copyBtn, copied && styles.copyBtnActive]}
+          <HudButton
+            label={copied ? 'COPIED' : 'COPY'}
+            tone="ghost"
+            size="sm"
             onPress={handleCopy}
-            activeOpacity={0.7}
-          >
-            <Ionicons
-              name={copied ? 'checkmark' : 'copy-outline'}
-              size={11}
-              color={copied ? '#00FF88' : '#6495ED'}
-            />
-            <Text style={[styles.copyLabel, copied && styles.copyLabelActive]}>
-              {copied ? 'COPIED' : 'COPY'}
-            </Text>
-          </TouchableOpacity>
+            icon={(
+              <Ionicons
+                name={copied ? 'checkmark' : 'copy-outline'}
+                size={11}
+                color={copied ? '#00FF88' : '#6495ED'}
+              />
+            )}
+            style={[styles.copyBtn, copied && styles.copyBtnActive]}
+            textStyle={copied ? styles.copyLabelActive : undefined}
+          />
         </View>
       </View>
 
@@ -211,6 +215,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
         <Text style={styles.footerText}>{timeAgo(node.timestamp)}</Text>
       </View>
 
+      </HudCard>
     </Animated.View>
   );
 }
@@ -264,8 +269,8 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   closeBtn: {
-    width: 24,
-    height: 24,
+    width: 36,
+    height: 36,
     borderWidth: 1,
     borderColor: '#6495ED',
     alignItems: 'center',
@@ -357,23 +362,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   copyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderWidth: 1,
     borderColor: '#6495ED',
     paddingHorizontal: 8,
-    paddingVertical: 4,
   },
   copyBtnActive: {
     borderColor: '#00FF88',
     backgroundColor: 'rgba(0, 255, 136, 0.08)',
-  },
-  copyLabel: {
-    fontFamily: 'monospace',
-    fontSize: 9,
-    color: '#6495ED',
-    letterSpacing: 1,
   },
   copyLabelActive: {
     color: '#00FF88',
