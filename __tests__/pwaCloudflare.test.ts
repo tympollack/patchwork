@@ -34,6 +34,11 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     const indexHtml = read('public/index.html');
     const manifest = JSON.parse(read('public/manifest.json'));
 
+    expect(indexHtml).toContain('<title>PatchWork Civic Verification</title>');
+    expect(indexHtml).not.toContain('<title>undefined</title>');
+    const navigatorSource = read('src/navigation/RootNavigator.tsx');
+    expect(navigatorSource).toContain('documentTitle={documentTitle}');
+    expect(navigatorSource).toContain("formatter: () => 'PatchWork Civic Verification'");
     expect(indexHtml).toContain('<link rel="manifest" href="/manifest.json" />');
     expect(indexHtml).toContain('serviceWorker');
     expect(indexHtml).toContain("window.location.protocol === 'https:'");

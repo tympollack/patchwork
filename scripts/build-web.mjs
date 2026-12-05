@@ -100,7 +100,7 @@ function renderServiceWorker() {
 function validateOutput() {
   const indexPath = path.join(distDir, 'index.html');
   const indexHtml = fs.readFileSync(indexPath, 'utf8');
-  if (indexHtml.includes('%WEB_TITLE%') || indexHtml.includes('%LANG_ISO_CODE%')) {
+  if (indexHtml.includes('%WEB_TITLE%') || indexHtml.includes('%LANG_ISO_CODE%') || indexHtml.includes('<title>undefined</title>')) {
     fail('Expo HTML template placeholders were not substituted in dist/index.html');
   }
   if (!indexHtml.includes('manifest.json')) {
