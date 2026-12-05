@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
     <title>PatchWork Civic Verification</title>
     <meta name="description" content="PatchWork civic infrastructure verification ledger and field reporting PWA." />
-    <meta name="theme-color" content="#0A1128" />
+    <meta name="theme-color" content="#0B0F14" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="PatchWork" />
@@ -16,7 +16,7 @@
       html,
       body {
         height: 100%;
-        background: #0A1128;
+        background: #0B0F14;
       }
       body {
         overflow: hidden;
@@ -25,7 +25,87 @@
         display: flex;
         height: 100%;
         flex: 1;
-        background: #0A1128;
+        background: #0B0F14;
+      }
+      /* Explicit web layout for @digitalcanopy/ui ModalShell portals (no Tailwind runtime in Expo web). */
+      .pw-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        padding: 16px;
+        background: rgba(0, 0, 0, 0.7);
+        backdrop-filter: blur(4px);
+      }
+      .pw-modal-dialog {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 28rem;
+        max-height: 85vh;
+        max-height: 85dvh;
+        overflow: hidden;
+        border: 1px solid rgba(100, 149, 237, 0.4);
+        border-radius: 12px;
+        background: #111827;
+        font-family: sans-serif;
+      }
+      .pw-modal-dialog:focus {
+        outline: none;
+      }
+      .pw-modal-header {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 20px 20px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      }
+      .pw-modal-header h2 {
+        margin: 0;
+        color: #F9F9F9;
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .pw-modal-header p {
+        margin: 2px 0 0;
+        color: #A8A29E;
+        font-size: 12px;
+      }
+      .pw-modal-header button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border: 0;
+        border-radius: 22px;
+        background: transparent;
+        color: #A8A29E;
+        cursor: pointer;
+      }
+      .pw-modal-header button:focus-visible {
+        outline: 2px solid #06B6D4;
+      }
+      .pw-modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        padding: 20px;
+      }
+      .pw-modal-footer {
+        flex-shrink: 0;
+        padding: 16px;
+        border-top: 1px solid rgba(255, 255, 255, 0.05);
+        background: #111827;
       }
     </style>
     <script>

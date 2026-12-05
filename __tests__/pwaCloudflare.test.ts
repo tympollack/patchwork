@@ -12,8 +12,8 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(appConfig.expo.web.output).toBe('single');
     expect(appConfig.expo.web.name).toBe('PatchWork Civic Verification');
     expect(appConfig.expo.web.shortName).toBe('PatchWork');
-    expect(appConfig.expo.web.themeColor).toBe('#0A1128');
-    expect(appConfig.expo.web.backgroundColor).toBe('#0A1128');
+    expect(appConfig.expo.web.themeColor).toBe('#0B0F14');
+    expect(appConfig.expo.web.backgroundColor).toBe('#0B0F14');
     expect(appConfig.expo.web.display).toBe('standalone');
 
     const babelConfig = read('babel.config.js');
@@ -45,8 +45,8 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(manifest.start_url).toBe('/');
     expect(manifest.scope).toBe('/');
     expect(manifest.display).toBe('standalone');
-    expect(manifest.theme_color).toBe('#0A1128');
-    expect(manifest.background_color).toBe('#0A1128');
+    expect(manifest.theme_color).toBe('#0B0F14');
+    expect(manifest.background_color).toBe('#0B0F14');
     expect(manifest.icons.map((icon: any) => icon.src)).toEqual(
       expect.arrayContaining(['/logo192.png', '/logo512.png', '/logo512-maskable.png'])
     );

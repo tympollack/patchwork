@@ -22,6 +22,10 @@ function fail(message) {
 }
 
 function runExpoExport() {
+  if (process.argv.includes('--audit')) {
+    process.env.EXPO_PUBLIC_UI_AUDIT_BYPASS = 'true';
+    console.log('▶ Localhost-only UI audit verifier bypass enabled for this export.');
+  }
   console.log('▶ Exporting Expo web bundle...');
   const result = spawnSync('npx expo export --platform web', {
     cwd: root,

@@ -18,6 +18,8 @@ import type { ReactTestInstance } from 'react-test-renderer';
 export const VIEWPORTS = {
   /** iPhone SE 1st gen / small Android */
   compact:  { width: 320, height: 568,  scale: 2,   fontScale: 1 },
+  /** iPhone X/11 Pro and SunShade audit mobile viewport */
+  auditMobile: { width: 375, height: 667, scale: 2, fontScale: 1 },
   /** iPhone 14/15 */
   standard: { width: 390, height: 844,  scale: 3,   fontScale: 1 },
   /** Pixel 7 / Galaxy S-series */

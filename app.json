@@ -2,10 +2,11 @@
   "expo": {
     "name": "PatchWork",
     "slug": "frontend",
+    "scheme": "patchwork",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "plugins": [
       [
         "expo-camera",
@@ -54,8 +55,8 @@
       "startUrl": "/",
       "display": "standalone",
       "orientation": "portrait",
-      "themeColor": "#0A1128",
-      "backgroundColor": "#0A1128"
+      "themeColor": "#0B0F14",
+      "backgroundColor": "#0B0F14"
     }
   }
 }

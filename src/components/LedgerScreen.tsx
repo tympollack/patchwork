@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ScrollView,
-  Modal,
   RefreshControl,
   StyleSheet,
   Text,
@@ -16,6 +15,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useNodeStore, useNodeSubscription } from '../store/useNodeStore';
+import { ModalShell, SelectableTile } from '@digitalcanopy/ui';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill';
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -64,7 +67,7 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
   };
 
   return (
-    <View style={[styles.cardContainer, { borderColor: color }]}>
+    <HudCard style={[styles.cardContainer, { borderColor: color }]}>
       {/* HEADER */}
       <TouchableOpacity activeOpacity={0.7} onPress={() => onToggle(item.id)} style={styles.cardHeader}>
         <View style={styles.headerLeft}>
@@ -79,9 +82,13 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
           </View>
         </View>
         <View style={styles.headerRight}>
-          <Text style={[styles.statusText, { color }]}>
-            {item.status.replace(/_/g, ' ').toUpperCase()}
-          </Text>
+          <StatusPill
+            label={ledgerStatusLabel(item.status, item.syncStatus)}
+            tone={ledgerStatusTone(item.status, item.syncStatus)}
+            statusDot={false}
+            style={styles.statusPill}
+            textStyle={styles.statusPillText}
+          />
           <Text style={styles.chevron}>{isExpanded ? '▲' : '▼'}</Text>
         </View>
       </TouchableOpacity>
@@ -111,15 +118,14 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
                 <Text style={styles.readOnlyText}>{item.description || '[ NONE ]'}</Text>
               )}
               {isEditable && (
-                <TouchableOpacity
+                <HudButton
                   testID="update-log-btn"
-                  style={[styles.updateBtn, saveStatus === 'saved' && styles.updateBtnSaved, saveStatus === 'error' && styles.updateBtnError]}
+                  label={saveStatus === 'saved' ? '✓ SAVED' : saveStatus === 'error' ? '✕ ERROR' : 'UPDATE LOG'}
+                  tone={saveStatus === 'error' ? 'danger' : saveStatus === 'saved' ? 'primary' : 'ghost'}
+                  size="sm"
                   onPress={handleSave}
-                >
-                  <Text style={styles.updateBtnText}>
-                    {saveStatus === 'saved' ? '✓ SAVED' : saveStatus === 'error' ? '✕ ERROR' : 'UPDATE LOG'}
-                  </Text>
-                </TouchableOpacity>
+                  style={[styles.updateBtn, saveStatus === 'saved' && styles.updateBtnSaved, saveStatus === 'error' && styles.updateBtnError]}
+                />
               )}
             </View>
 
@@ -143,7 +149,7 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
           </Text>
         </View>
       )}
-    </View>
+    </HudCard>
   );
 };
 
@@ -176,6 +182,8 @@ export default function LedgerScreen() {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setExpandedId(expandedId === id ? null : id);
   };
+
+  const closeFilterModal = useCallback(() => setFilterModalVisible(false), []);
 
   const toggleFilter = (status: string) => {
     setSelectedFilters(prev =>
@@ -212,11 +220,14 @@ export default function LedgerScreen() {
           <Text style={styles.title}>PATCHWORK // NODE LEDGER</Text>
           <Text style={styles.subtitle}>VERIFIER: ACTIVE</Text>
         </View>
-        <TouchableOpacity style={styles.filterBtn} onPress={() => setFilterModalVisible(true)}>
-          <Text style={styles.filterBtnText}>
-            FILTER {selectedFilters.length < ALL_STATUSES.length ? `[${selectedFilters.length}]` : ''}
-          </Text>
-        </TouchableOpacity>
+        <HudButton
+          label={`FILTER ${selectedFilters.length < ALL_STATUSES.length ? `[${selectedFilters.length}]` : ''}`}
+          tone="ghost"
+          size="sm"
+          onPress={() => setFilterModalVisible(true)}
+          style={styles.filterBtn}
+          textStyle={styles.filterBtnText}
+        />
       </View>
 
       <View style={styles.statsRow}>
@@ -270,33 +281,44 @@ export default function LedgerScreen() {
       </ScrollView>
 
       {/* FILTER MODAL */}
-      <Modal visible={filterModalVisible} transparent animationType="fade" onRequestClose={() => setFilterModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>FILTER BY STATUS</Text>
-            <View style={styles.filterOptions}>
-              {ALL_STATUSES.map(s => {
-                const active = selectedFilters.includes(s);
-                const color = statusColor(s, 'synced');
-                return (
-                  <TouchableOpacity
-                    key={s}
-                    style={[styles.filterOption, active && { borderColor: color, backgroundColor: `${color}22` }]}
-                    onPress={() => toggleFilter(s)}
-                  >
-                    <Text style={[styles.filterOptionText, active && { color }]}>
-                      {active ? '▪ ' : '  '}{s.replace(/_/g, ' ').toUpperCase()}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            <TouchableOpacity style={styles.modalClose} onPress={() => setFilterModalVisible(false)}>
-              <Text style={styles.modalCloseText}>CLOSE</Text>
-            </TouchableOpacity>
-          </View>
+      <ModalShell
+        isOpen={filterModalVisible}
+        onClose={closeFilterModal}
+        title="FILTER BY STATUS"
+        subtitle="LEDGER VISIBILITY MATRIX"
+        testID="ledger-filter-modal"
+        backdropClassName="pw-modal-backdrop"
+        className="pw-modal-dialog"
+        headerClassName="pw-modal-header"
+        bodyClassName="pw-modal-body"
+        footerClassName="pw-modal-footer"
+        footer={(
+          <HudButton
+            label="CLOSE"
+            tone="ghost"
+            onPress={closeFilterModal}
+            style={styles.modalCloseButton}
+          />
+        )}
+      >
+        <View style={styles.filterOptions}>
+          {ALL_STATUSES.map(s => {
+            const active = selectedFilters.includes(s);
+            return (
+              <SelectableTile
+                key={s}
+                selected={active}
+                variant={s === 'verified' ? 'breezy' : s === 'awaiting_verification' ? 'sunshine' : s === 'denied' ? 'sunshade' : 'stone'}
+                icon={<Text style={styles.filterOptionIcon}>{statusIndicator(s, 'synced')}</Text>}
+                title={s.replace(/_/g, ' ').toUpperCase()}
+                description={active ? 'Visible in verifier ledger' : 'Hidden from verifier ledger'}
+                onPress={() => toggleFilter(s)}
+                testID={`filter-option-${s}`}
+              />
+            );
+          })}
         </View>
-      </Modal>
+      </ModalShell>
     </View>
   );
 }
@@ -313,7 +335,7 @@ const styles = StyleSheet.create({
   },
   title: { fontFamily: 'monospace', fontSize: 11, color: '#00FFFF', letterSpacing: 1 },
   subtitle: { fontFamily: 'monospace', fontSize: 9, color: '#6495ED', marginTop: 2 },
-  filterBtn: { borderWidth: 1, borderColor: '#6495ED', paddingHorizontal: 12, paddingVertical: 6 },
+  filterBtn: { minWidth: 88 },
   filterBtnText: { fontFamily: 'monospace', fontSize: 9, color: '#6495ED', letterSpacing: 1 },
 
   statsRow: {
@@ -332,7 +354,7 @@ const styles = StyleSheet.create({
   groupTitle: { fontFamily: 'monospace', fontSize: 10, letterSpacing: 1 },
   groupCount: { fontFamily: 'monospace', fontSize: 9, color: '#6495ED' },
 
-  cardContainer: { borderWidth: 1, backgroundColor: '#0A1128', marginBottom: 8 },
+  cardContainer: { borderWidth: 1, backgroundColor: 'rgba(17, 24, 39, 0.92)', marginBottom: 8 },
   cardHeader: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingVertical: 12, paddingHorizontal: 12,
@@ -342,7 +364,8 @@ const styles = StyleSheet.create({
   coord: { fontFamily: 'monospace', fontSize: 13, letterSpacing: 0.4 },
   cardDate: { fontFamily: 'monospace', fontSize: 9, color: '#3a4a6b', marginTop: 2 },
   headerRight: { flexDirection: 'row', alignItems: 'center' },
-  statusText: { fontFamily: 'monospace', fontSize: 9, letterSpacing: 1, marginRight: 8 },
+  statusPill: { marginRight: 8, maxWidth: 150 },
+  statusPillText: { fontSize: 9 },
   chevron: { color: '#6495ED', fontSize: 10 },
 
   cardBody: { padding: 12, borderTopWidth: 1, borderTopColor: 'rgba(100, 149, 237, 0.3)' },
@@ -370,8 +393,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4, minHeight: 32, textAlignVertical: 'top',
   },
   readOnlyText: { fontFamily: 'monospace', fontSize: 11, color: '#6495ED', fontStyle: 'italic' },
-  updateBtn: { borderWidth: 1, borderColor: '#00FFFF', paddingVertical: 8, alignItems: 'center', marginTop: 6 },
-  updateBtnText: { fontFamily: 'monospace', fontSize: 10, color: '#00FFFF', letterSpacing: 1 },
+  updateBtn: { marginTop: 6 },
   updateBtnSaved: { borderColor: '#00FF88', backgroundColor: 'rgba(0, 255, 136, 0.1)' },
   updateBtnError: { borderColor: '#FF5555', backgroundColor: 'rgba(255, 85, 85, 0.1)' },
 
@@ -380,15 +402,7 @@ const styles = StyleSheet.create({
   emptyWrap: { paddingTop: 56, alignItems: 'center' },
   emptyText: { fontFamily: 'monospace', fontSize: 12, color: '#6495ED' },
 
-  modalOverlay: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.75)',
-    justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20,
-  },
-  modalContent: { backgroundColor: '#0A1128', borderWidth: 1, borderColor: '#6495ED', padding: 20, width: '100%', maxWidth: 320 },
-  modalTitle: { fontFamily: 'monospace', fontSize: 12, color: '#00FFFF', letterSpacing: 1, marginBottom: 16, textAlign: 'center' },
-  filterOptions: { gap: 8, marginBottom: 16 },
-  filterOption: { borderWidth: 1, borderColor: '#6495ED', paddingVertical: 10, paddingHorizontal: 12 },
-  filterOptionText: { fontFamily: 'monospace', fontSize: 10, color: '#6495ED', letterSpacing: 1 },
-  modalClose: { borderWidth: 1, borderColor: '#6495ED', paddingVertical: 10, alignItems: 'center' },
-  modalCloseText: { fontFamily: 'monospace', fontSize: 10, color: '#6495ED', letterSpacing: 1 },
+  filterOptions: { gap: 8 },
+  filterOptionIcon: { fontFamily: 'monospace', fontSize: 14, color: '#F9F9F9' },
+  modalCloseButton: { width: '100%' },
 });
