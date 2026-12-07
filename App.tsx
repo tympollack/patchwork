@@ -5,6 +5,7 @@ import RootNavigator from './src/navigation/RootNavigator';
 import { supabase } from './src/lib/supabase';
 import type { Session } from '@supabase/supabase-js';
 import { useAuthStore } from './src/store/useAuthStore';
+import { PatchworkTelemetryProvider } from './src/services/telemetry';
 
 function isLocalUiAuditBypass(): boolean {
   return (
@@ -61,8 +62,10 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <RootNavigator />
-      <StatusBar style="light" />
+      <PatchworkTelemetryProvider>
+        <RootNavigator />
+        <StatusBar style="light" />
+      </PatchworkTelemetryProvider>
     </SafeAreaProvider>
   );
 }
