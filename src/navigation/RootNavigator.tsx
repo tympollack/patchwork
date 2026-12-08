@@ -1,5 +1,10 @@
 import { useRef } from 'react';
-import { NavigationContainer, DefaultTheme, type NavigationState } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  DefaultTheme,
+  useNavigationContainerRef,
+  type NavigationState,
+} from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Feather } from '@expo/vector-icons';
 import LedgerScreen from '../components/LedgerScreen';
@@ -56,6 +61,7 @@ export default function RootNavigator() {
   // initializing: true until getSession() resolves — prevents AuthScreen flash for returning users
   const initializing = useAuthStore((s) => s.initializing);
   const telemetry = useOptionalTelemetry();
+  const navigationRef = useNavigationContainerRef();
   const lastTrackedPathRef = useRef<string | null>(null);
 
   const handleStateChange = (state: NavigationState | undefined) => {
@@ -63,6 +69,16 @@ export default function RootNavigator() {
     if (nextPath !== lastTrackedPathRef.current) {
       lastTrackedPathRef.current = nextPath;
       telemetry?.pageview(nextPath);
+    }
+  };
+
+  const handleReady = () => {
+    const rootState = navigationRef.getRootState?.();
+    if (rootState) {
+      handleStateChange(rootState);
+    } else if (!session && lastTrackedPathRef.current !== '/auth') {
+      lastTrackedPathRef.current = '/auth';
+      telemetry?.pageview('/auth');
     }
   };
 
@@ -74,9 +90,11 @@ export default function RootNavigator() {
   if (!session) {
     return (
       <NavigationContainer
+        ref={navigationRef}
         theme={navTheme}
         documentTitle={documentTitle}
         linking={patchworkLinking}
+        onReady={handleReady}
         onStateChange={handleStateChange}
       >
         <AuthScreen />
@@ -86,9 +104,11 @@ export default function RootNavigator() {
 
   return (
     <NavigationContainer
+      ref={navigationRef}
       theme={navTheme}
       documentTitle={documentTitle}
       linking={patchworkLinking}
+      onReady={handleReady}
       onStateChange={handleStateChange}
     >
       <Tab.Navigator
