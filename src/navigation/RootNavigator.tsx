@@ -1,4 +1,10 @@
-import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
+import { useRef } from 'react';
+import {
+  NavigationContainer,
+  DefaultTheme,
+  useNavigationContainerRef,
+  type NavigationState,
+} from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Feather } from '@expo/vector-icons';
 import LedgerScreen from '../components/LedgerScreen';
@@ -9,6 +15,7 @@ import AuthScreen from '../components/AuthScreen';
 import { useAuthStore } from '../store/useAuthStore';
 import BottomTabBar from '../components/navigation/BottomTabBar';
 import { canopyTokens } from '../theme/tokens';
+import { getActiveRoutePath, useOptionalTelemetry } from '../services/telemetry';
 
 const Tab = createBottomTabNavigator();
 
@@ -53,6 +60,27 @@ export default function RootNavigator() {
   const session = useAuthStore((s) => s.session);
   // initializing: true until getSession() resolves — prevents AuthScreen flash for returning users
   const initializing = useAuthStore((s) => s.initializing);
+  const telemetry = useOptionalTelemetry();
+  const navigationRef = useNavigationContainerRef();
+  const lastTrackedPathRef = useRef<string | null>(null);
+
+  const handleStateChange = (state: NavigationState | undefined) => {
+    const nextPath = getActiveRoutePath(state);
+    if (nextPath !== lastTrackedPathRef.current) {
+      lastTrackedPathRef.current = nextPath;
+      telemetry?.pageview(nextPath);
+    }
+  };
+
+  const handleReady = () => {
+    const rootState = navigationRef.getRootState?.();
+    if (rootState) {
+      handleStateChange(rootState);
+    } else if (!session && lastTrackedPathRef.current !== '/auth') {
+      lastTrackedPathRef.current = '/auth';
+      telemetry?.pageview('/auth');
+    }
+  };
 
   if (initializing) {
     // Blank navy canvas while session restores — no flash of AuthScreen
@@ -61,14 +89,28 @@ export default function RootNavigator() {
 
   if (!session) {
     return (
-      <NavigationContainer theme={navTheme} documentTitle={documentTitle} linking={patchworkLinking}>
+      <NavigationContainer
+        ref={navigationRef}
+        theme={navTheme}
+        documentTitle={documentTitle}
+        linking={patchworkLinking}
+        onReady={handleReady}
+        onStateChange={handleStateChange}
+      >
         <AuthScreen />
       </NavigationContainer>
     );
   }
 
   return (
-    <NavigationContainer theme={navTheme} documentTitle={documentTitle} linking={patchworkLinking}>
+    <NavigationContainer
+      ref={navigationRef}
+      theme={navTheme}
+      documentTitle={documentTitle}
+      linking={patchworkLinking}
+      onReady={handleReady}
+      onStateChange={handleStateChange}
+    >
       <Tab.Navigator
         // Map is the primary launch screen per AGENTS.md requirements
         initialRouteName="Map"

@@ -6,6 +6,7 @@
     "entryPoint": "./index.js"
   },
   "dependencies": {
+    "@digitalcanopy/analytics": "^0.3.0",
     "@digitalcanopy/ui": "0.3.0",
     "@nozbe/watermelondb": "^0.28.0",
     "@react-native-async-storage/async-storage": "^3.1.1",
