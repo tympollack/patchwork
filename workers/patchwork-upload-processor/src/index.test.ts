@@ -746,3 +746,78 @@ describe('Worker Scheduled Handler (worker.scheduled)', () => {
     expect(result).toEqual({ ok: true, job: 'archive-nodes', archived: 1 });
   });
 });
+
+// ---------------------------------------------------------------------------
+// 4. Edge Image Transformations (PTW-10)
+// ---------------------------------------------------------------------------
+describe('GET /api/nodes Edge Image Transformations (PTW-10)', () => {
+  it('returns Cloudflare /cdn-cgi/image/ URLs when R2_PUBLIC_BASE_URL is configured', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          node_id: 'node-img-1',
+          latitude: 39.05,
+          longitude: -84.19,
+          status: 'awaiting_verification',
+          sync_status: 'synced',
+          image_key: 'ports/prod/node-img-1.jpg',
+          h3_index: '8a2a1072b59ffff',
+          created_at: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    }));
+
+    const req = new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83');
+    const env = makeEnv({
+      R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu/',
+      IMAGE_TRANSFORM_ENABLED: 'true',
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.nodes).toHaveLength(1);
+    expect(body.nodes[0].thumbnail_url).toBe(
+      'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/ports/prod/node-img-1.jpg'
+    );
+    expect(body.nodes[0].image_url).toBe(
+      'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=1280,quality=85,format=auto,fit=scale-down/ports/prod/node-img-1.jpg'
+    );
+  });
+
+  it('falls back to raw public R2 URL when IMAGE_TRANSFORM_ENABLED is false and null when base URL is unset', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          node_id: 'node-img-2',
+          latitude: 39.05,
+          longitude: -84.19,
+          status: 'verified',
+          sync_status: 'synced',
+          image_key: 'ports/prod/node-img-2.jpg',
+          h3_index: '8a2a1072b59ffff',
+          created_at: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    }));
+
+    const rawRes = await worker.fetch(
+      new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83'),
+      makeEnv({ R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu', IMAGE_TRANSFORM_ENABLED: 'false' }) as any
+    );
+    const rawBody = (await rawRes.json()) as any;
+    expect(rawBody.nodes[0].thumbnail_url).toBe('https://ports.patchwork.sunshade.icu/ports/prod/node-img-2.jpg');
+
+    const unsetRes = await worker.fetch(
+      new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83'),
+      makeEnv({ R2_PUBLIC_BASE_URL: '' }) as any
+    );
+    const unsetBody = (await unsetRes.json()) as any;
+    expect(unsetBody.nodes[0].thumbnail_url).toBeNull();
+    expect(unsetBody.nodes[0].image_url).toBeNull();
+  });
+});

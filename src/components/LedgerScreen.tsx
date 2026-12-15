@@ -19,6 +19,7 @@ import { ModalShell, SelectableTile } from '@digitalcanopy/ui';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill';
+import { getTransformedImageUrl } from '../utils/imageTransform';
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -53,6 +54,9 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
   const color = statusColor(item.status, item.syncStatus);
   const indicator = statusIndicator(item.status, item.syncStatus);
   const isEditable = item.status === 'awaiting_verification' || item.syncStatus === 'pending_sync';
+  const resolvedThumbnailUri =
+    getTransformedImageUrl(item.thumbnailUrl || item.imageUrl || item.imageKey, 'thumbnail') ||
+    `https://static-maps.yandex.ru/1.x/?ll=${item.long},${item.lat}&z=15&l=map&size=200,200`;
 
   const handleSave = async () => {
     if (!onUpdateDescription) return;
@@ -132,7 +136,7 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
             {/* RIGHT: map thumbnail — width:'45%' keeps it flex-relative, never rigid px */}
             <View testID="map-container" style={styles.mapContainer}>
               <Image
-                source={{ uri: `https://static-maps.yandex.ru/1.x/?ll=${item.long},${item.lat}&z=15&l=map&size=200,200` }}
+                source={{ uri: resolvedThumbnailUri }}
                 style={styles.thumbnail}
                 resizeMode="cover"
               />
