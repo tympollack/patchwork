@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { emitStaticHealthJson } from '@digitalcanopy/health';
 
 const root = process.cwd();
 const distDir = path.join(root, 'dist');
@@ -118,11 +119,29 @@ function validateOutput() {
     fail('dist/_redirects must not be deployed; use Cloudflare Pages native SPA fallback');
   }
 
-  for (const required of ['_headers', 'manifest.json', 'sw.js', 'logo192.png', 'logo512.png']) {
+  for (const required of ['_headers', 'manifest.json', 'sw.js', 'logo192.png', 'logo512.png', 'health.json', 'version.json']) {
     if (!fs.existsSync(path.join(distDir, required))) {
       fail(`dist/${required} is missing after export`);
     }
   }
+
+  const healthPayload = JSON.parse(fs.readFileSync(path.join(distDir, 'health.json'), 'utf8'));
+  if (!healthPayload.dependencies?.digitalCanopy) {
+    fail('dist/health.json is missing @digitalcanopy/* dependency manifest');
+  }
+}
+
+function emitPwaHealthManifest() {
+  const result = emitStaticHealthJson({
+    appId: 'patchwork',
+    displayName: 'PatchWork Civic Verification',
+    rootDir: root,
+    outPaths: [path.join(distDir, 'health.json'), path.join(distDir, 'version.json')],
+    pretty: true,
+  });
+  console.log(
+    `✓ Health manifest emitted (${result.payload.build?.environment || 'unknown'}, ${Object.keys(result.payload.dependencies?.digitalCanopy || {}).length} @digitalcanopy/* packages)`
+  );
 }
 
 validateTemplateFiles();
@@ -130,6 +149,7 @@ runExpoExport();
 // expo export normally cleans dist/, but remove stale rewrites defensively:
 // Cloudflare Pages redirect rules can override real Metro/service-worker assets.
 fs.rmSync(path.join(distDir, '_redirects'), { force: true });
+emitPwaHealthManifest();
 const { assets, version } = renderServiceWorker();
 validateOutput();
 

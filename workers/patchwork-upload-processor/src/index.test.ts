@@ -77,15 +77,40 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
     vi.restoreAllMocks();
   });
 
-  it('GET /health returns 200 with status ok and timestamp', async () => {
+  it('GET /health returns 200 with canonical @digitalcanopy/health payload and database check', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+    }));
+
     const req = new Request('https://worker.test/health');
-    const env = makeEnv();
+    const env = makeEnv({ ENVIRONMENT: 'staging' });
+    const res = await worker.fetch(req, env as any);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toContain('no-store');
+    const body = (await res.json()) as any;
+    expect(body.status).toBe('healthy');
+    expect(body.appId).toBe('patchwork-upload-processor');
+    expect(body.timestamp).toBeDefined();
+    expect(body.build?.environment).toBe('staging');
+    expect(body.checks?.database?.status).toBe('up');
+    expect(body.dependencies?.digitalCanopy?.['@digitalcanopy/health']).toBeDefined();
+  });
+
+  it('GET /api/health returns canonical @digitalcanopy/health telemetry and degraded when Supabase is down', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network error')));
+
+    const req = new Request('https://worker.test/api/health');
+    const env = makeEnv({ ENVIRONMENT: 'production' });
     const res = await worker.fetch(req, env as any);
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
-    expect(body.status).toBe('ok');
-    expect(body.timestamp).toBeDefined();
+    expect(body.status).toBe('degraded');
+    expect(body.appId).toBe('patchwork-upload-processor');
+    expect(body.build?.environment).toBe('production');
+    expect(body.checks?.database?.status).toBe('down');
   });
 
   it('OPTIONS returns 204 with CORS headers', async () => {

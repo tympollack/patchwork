@@ -88,6 +88,8 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(buildScript).toContain('replaceAll');
     expect(buildScript).toContain('__PRECACHE_ASSETS__');
     expect(buildScript).toContain("'_headers'");
+    expect(buildScript).toContain('emitStaticHealthJson');
+    expect(buildScript).toContain("'health.json'");
     expect(buildScript).not.toContain("path.join(publicDir, '_redirects')");
     expect(buildScript).toContain("fs.rmSync(path.join(distDir, '_redirects')");
   });
