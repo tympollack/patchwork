@@ -1,4 +1,4 @@
-import { StyleSheet, View, Text } from 'react-native';
+import { Platform, StyleSheet, View, Text } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
@@ -14,6 +14,7 @@ import { H3HexagonCell } from '../types/h3';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill from './ui/StatusPill';
+import { parsePatchworkDeepLink } from '../services/shortlinks';
 
 
 export default function MapScreen() {
@@ -42,6 +43,35 @@ export default function MapScreen() {
 
   // Derive active selected hexagon from current aggregate; updates dynamically if nodes change
   const selectedHexagon = useMemo(() => (selectedHexIndex ? hexagons.find((h) => h.h3Index === selectedHexIndex) || null : null), [hexagons, selectedHexIndex]);
+  const deepLinkAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const { nodeId, h3Index } = parsePatchworkDeepLink(window.location.search);
+    if (!nodeId && !h3Index) {
+      deepLinkAppliedRef.current = true;
+      return;
+    }
+    if (nodeId) {
+      const targetNode = nodes.find((n: any) => n.id === nodeId);
+      if (targetNode) {
+        setSelectedNode(dbNodeToTrustData(targetNode));
+        setSelectedHexIndex(null);
+        deepLinkAppliedRef.current = true;
+      }
+      return;
+    }
+    if (h3Index) {
+      const targetHex = hexagons.find((h) => h.h3Index === h3Index);
+      if (targetHex) {
+        setSelectedHexIndex(targetHex.h3Index);
+        setSelectedNode(null);
+        deepLinkAppliedRef.current = true;
+      }
+    }
+  }, [nodes, hexagons]);
   // Keep a ref to current mode so event callbacks don't capture stale closures
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);

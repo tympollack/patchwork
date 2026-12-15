@@ -13,12 +13,14 @@ import {
   UIManager,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useNodeStore, useNodeSubscription } from '../store/useNodeStore';
 import { ModalShell, SelectableTile } from '@digitalcanopy/ui';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill';
+import { createNodeShortlink } from '../services/shortlinks';
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -49,10 +51,22 @@ function statusIndicator(status: string, syncStatus: string): string {
 const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) => {
   const [descText, setDescText] = useState(item.description || '');
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const color = statusColor(item.status, item.syncStatus);
   const indicator = statusIndicator(item.status, item.syncStatus);
   const isEditable = item.status === 'awaiting_verification' || item.syncStatus === 'pending_sync';
+
+  const handleCopyShortlink = async () => {
+    try {
+      const { shortUrl } = await createNodeShortlink(item.id);
+      await Clipboard.setStringAsync(shortUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — silently no-op
+    }
+  };
 
   const handleSave = async () => {
     if (!onUpdateDescription) return;
@@ -127,6 +141,14 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
                   style={[styles.updateBtn, saveStatus === 'saved' && styles.updateBtnSaved, saveStatus === 'error' && styles.updateBtnError]}
                 />
               )}
+              <HudButton
+                testID={`copy-shortlink-${item.id}`}
+                label={linkCopied ? '✓ LINK COPIED' : 'COPY SHORTLINK'}
+                tone={linkCopied ? 'primary' : 'ghost'}
+                size="sm"
+                onPress={handleCopyShortlink}
+                style={[styles.updateBtn, linkCopied && styles.updateBtnSaved]}
+              />
             </View>
 
             {/* RIGHT: map thumbnail — width:'45%' keeps it flex-relative, never rigid px */}

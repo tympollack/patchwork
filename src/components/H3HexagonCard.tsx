@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { H3HexagonCell } from '../types/h3';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill from './ui/StatusPill';
+import { createH3Shortlink } from '../services/shortlinks';
 
 export interface H3HexagonCardProps {
   hexagon: H3HexagonCell;
@@ -11,9 +13,21 @@ export interface H3HexagonCardProps {
 }
 
 export default function H3HexagonCard({ hexagon, onClose }: H3HexagonCardProps) {
+  const [linkCopied, setLinkCopied] = useState(false);
   const verifiedCount = (hexagon.statuses.verified || 0) + (hexagon.statuses.synced || 0);
   const pendingCount = (hexagon.statuses.pending || 0) + (hexagon.statuses.awaiting_verification || 0);
   const deniedCount = hexagon.statuses.denied || 0;
+
+  const handleShareHexLink = async () => {
+    try {
+      const { shortUrl } = await createH3Shortlink(hexagon.h3Index);
+      await Clipboard.setStringAsync(shortUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — silently no-op
+    }
+  };
 
   return (
     <HudCard style={styles.card} testID="h3-hexagon-card">
@@ -104,13 +118,22 @@ export default function H3HexagonCard({ hexagon, onClose }: H3HexagonCardProps) 
         </Text>
       </View>
 
-      {/* Action button */}
-      <HudButton
-        label="DISMISS CELL INSPECTION"
-        tone="ghost"
-        onPress={onClose}
-        style={styles.dismissBtn}
-      />
+      {/* Action buttons */}
+      <View style={styles.actions}>
+        <HudButton
+          testID="share-hex-link-btn"
+          label={linkCopied ? 'HEX SHORTLINK COPIED' : 'SHARE HEX SHORTLINK'}
+          tone="secondary"
+          onPress={handleShareHexLink}
+          style={styles.dismissBtn}
+        />
+        <HudButton
+          label="DISMISS CELL INSPECTION"
+          tone="ghost"
+          onPress={onClose}
+          style={styles.dismissBtn}
+        />
+      </View>
     </HudCard>
   );
 }
@@ -263,6 +286,9 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#7AA7E8',
     lineHeight: 14,
+  },
+  actions: {
+    gap: 8,
   },
   dismissBtn: {
     width: '100%',
