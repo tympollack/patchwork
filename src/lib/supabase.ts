@@ -10,11 +10,13 @@ import {
 
 const PLACEHOLDER_URLS = new Set([
   'https://YOUR_PROJECT_REF.supabase.co',
+  'https://YOUR_HUB_PROJECT_REF.supabase.co',
   'https://placeholder.supabase.co',
 ]);
 
 const PLACEHOLDER_KEYS = new Set([
   'your_anon_key_here',
+  'your_hub_anon_key_here',
   'placeholder-anon-key',
 ]);
 
@@ -35,7 +37,7 @@ export function isSupabaseConfigured(env: EnvRecord = process.env): boolean {
 
   if (!url || !anonKey) return false;
   if (PLACEHOLDER_URLS.has(url) || PLACEHOLDER_KEYS.has(anonKey)) return false;
-  if (url.includes('YOUR_PROJECT_REF')) return false;
+  if (/YOUR_(?:HUB_)?PROJECT_REF/i.test(url)) return false;
 
   return /^https?:\/\//i.test(url);
 }
@@ -104,6 +106,48 @@ export function createPatchworkSupabaseClient(options?: {
       detectSessionInUrl: false,
     },
   });
+}
+
+export async function migrateLegacyWebSession(
+  client: SupabaseClient,
+  config: SupabaseRuntimeConfig = getSupabaseConfig()
+): Promise<boolean> {
+  if (!config.isWeb || !config.configured) return false;
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+
+  try {
+    const { data } = await client.auth.getSession();
+    if (data?.session) {
+      return false;
+    }
+
+    const projectRef = new URL(config.url).hostname.split('.')[0];
+    if (!projectRef) return false;
+
+    const legacyKey = `sb-${projectRef}-auth-token`;
+    const raw = window.localStorage.getItem(legacyKey);
+    if (!raw) return false;
+
+    const parsed = JSON.parse(raw) as {
+      access_token?: string;
+      refresh_token?: string;
+      currentSession?: { access_token?: string; refresh_token?: string };
+    };
+    const accessToken = parsed?.access_token ?? parsed?.currentSession?.access_token;
+    const refreshToken = parsed?.refresh_token ?? parsed?.currentSession?.refresh_token;
+    if (!accessToken || !refreshToken) return false;
+
+    const { error } = await client.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (error) return false;
+
+    window.localStorage.removeItem(legacyKey);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export const supabase: SupabaseClient = createPatchworkSupabaseClient();

@@ -21,7 +21,55 @@ function fail(message) {
   process.exit(1);
 }
 
+function loadDotEnvIfPresent() {
+  const envPath = path.join(root, '.env');
+  if (!fs.existsSync(envPath)) return;
+
+  const content = fs.readFileSync(envPath, 'utf8');
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = val;
+    }
+  }
+}
+
+function validateDeployEnv() {
+  const isAudit = process.argv.includes('--audit');
+  const requireEnv = process.argv.includes('--require-env') || process.env.CF_PAGES === '1';
+  if (isAudit || !requireEnv) return;
+
+  const url = (process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
+  const anonKey = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+  const invalidUrl =
+    !url ||
+    !/^https?:\/\//i.test(url) ||
+    /YOUR_(?:HUB_)?PROJECT_REF/i.test(url) ||
+    url === 'https://placeholder.supabase.co';
+  const invalidKey =
+    !anonKey ||
+    anonKey === 'your_anon_key_here' ||
+    anonKey === 'your_hub_anon_key_here' ||
+    anonKey === 'placeholder-anon-key';
+
+  if (invalidUrl || invalidKey) {
+    fail(
+      'Missing valid EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY for deployable web export. Supply them in .env or shell env before running deploy:web.'
+    );
+  }
+}
+
 function runExpoExport() {
+  loadDotEnvIfPresent();
+  validateDeployEnv();
   if (process.argv.includes('--audit')) {
     process.env.EXPO_PUBLIC_UI_AUDIT_BYPASS = 'true';
     console.log('▶ Localhost-only UI audit verifier bypass enabled for this export.');
