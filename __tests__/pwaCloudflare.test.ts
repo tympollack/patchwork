@@ -74,6 +74,9 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(template).toContain('__BUILD_VERSION__');
     expect(template).toContain('__PRECACHE_ASSETS__');
     expect(template).toContain("url.pathname.startsWith('/api/')");
+    expect(template).toContain("url.pathname === '/health.json'");
+    expect(template).toContain("url.pathname === '/version.json'");
+    expect(template).toContain("contentType.includes('text/html')");
 
     const rendered = template
       .replaceAll('__BUILD_VERSION__', 'testcache')
@@ -88,6 +91,8 @@ describe('STORY-CF-PWA-PATCHWORK: Cloudflare Pages PWA configuration', () => {
     expect(buildScript).toContain('replaceAll');
     expect(buildScript).toContain('__PRECACHE_ASSETS__');
     expect(buildScript).toContain("'_headers'");
+    expect(buildScript).toContain("'/health.json'");
+    expect(buildScript).toContain("'/version.json'");
     expect(buildScript).toContain('emitStaticHealthJson');
     expect(buildScript).toContain("'health.json'");
     expect(buildScript).not.toContain("path.join(publicDir, '_redirects')");

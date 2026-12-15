@@ -61,7 +61,7 @@ function validateTemplateFiles() {
 }
 
 function collectPrecacheAssets() {
-  const excluded = new Set(['/_headers', '/sw.js']);
+  const excluded = new Set(['/_headers', '/sw.js', '/health.json', '/version.json']);
   return walkFiles(distDir)
     .map(toAssetPath)
     .filter((assetPath) => !excluded.has(assetPath))
