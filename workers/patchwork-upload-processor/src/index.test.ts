@@ -338,16 +338,24 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
   });
 
   it('POST /api/nodes successfully persists report and returns 201', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/rest/v1/nodes')) {
+    const fetchMock = vi.fn().mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/rest/v1/nodes') && opts?.method === 'POST') {
         return Promise.resolve({
           ok: true,
           status: 201,
           json: async () => [{ node_id: 'mobile-report-101' }],
         });
       }
+      if (url.includes('/rest/v1/nodes')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [],
+        });
+      }
       return Promise.resolve({ ok: true, status: 200 });
-    }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     const req = new Request('https://worker.test/api/nodes', {
       method: 'POST',
@@ -366,6 +374,44 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
     const body = (await res.json()) as any;
     expect(body.success).toBe(true);
     expect(body.node_id).toBe('mobile-report-101');
+    const postCall = fetchMock.mock.calls.find((c) => c[1]?.method === 'POST');
+    expect(JSON.parse(postCall![1].body).sync_status).toBe('synced');
+    expect(postCall![1].headers.Prefer).toBe('resolution=ignore-duplicates');
+  });
+
+  it('POST /api/nodes rejects attempts to overwrite a report owned by another verifier', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'attacker-user' }),
+        });
+      }
+      if (url.includes('/rest/v1/nodes')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: 'victim-node-1', user_id: 'victim-user', status: 'awaiting_verification' }],
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200 });
+    }));
+
+    const req = new Request('https://worker.test/api/nodes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer attacker-jwt',
+      },
+      body: JSON.stringify({
+        node_id: 'victim-node-1',
+        latitude: 39.0501,
+        longitude: -84.1915,
+      }),
+    });
+    const res = await worker.fetch(req, makeEnv() as any);
+    expect(res.status).toBe(403);
   });
 
   it('POST /api/storage/request-upload returns 200 with legacy response shape and Warning header', async () => {

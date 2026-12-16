@@ -258,8 +258,36 @@ export default function PublicCatalogScreen({ onExitCatalog }: PublicCatalogScre
           <View style={styles.grid} testID="catalog-items-grid">
             {items.map((item) => (
               <HudCard key={item.id} style={styles.itemCard}>
-                {item.photoUrl ? (
-                  <Image source={{ uri: item.photoUrl }} style={styles.itemImage} resizeMode="cover" />
+                {item.communityStance === 'Remediated' && item.remediatedPhotoUrl ? (
+                  <View style={styles.remediationPhotoPair} testID={`remediation-photos-${item.id}`}>
+                    {item.photoUrl ? (
+                      <View style={styles.remediationPhotoCol}>
+                        <Text style={styles.photoCaption}>BEFORE // ORIGINAL EVIDENCE</Text>
+                        <Image
+                          testID={`before-photo-${item.id}`}
+                          source={{ uri: item.photoUrl }}
+                          style={styles.itemImage}
+                          resizeMode="cover"
+                        />
+                      </View>
+                    ) : null}
+                    <View style={styles.remediationPhotoCol}>
+                      <Text style={[styles.photoCaption, styles.greenText]}>AFTER // REMEDIATED</Text>
+                      <Image
+                        testID={`after-photo-${item.id}`}
+                        source={{ uri: item.remediatedPhotoUrl }}
+                        style={styles.itemImage}
+                        resizeMode="cover"
+                      />
+                    </View>
+                  </View>
+                ) : item.photoUrl ? (
+                  <Image
+                    testID={`before-photo-${item.id}`}
+                    source={{ uri: item.photoUrl }}
+                    style={styles.itemImage}
+                    resizeMode="cover"
+                  />
                 ) : null}
                 <View style={styles.itemBody}>
                   <View style={styles.itemTopRow}>
@@ -457,6 +485,24 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 180,
     backgroundColor: '#060B19',
+  },
+  remediationPhotoPair: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: 8,
+    backgroundColor: '#060B19',
+  },
+  remediationPhotoCol: {
+    flex: 1,
+    minWidth: 220,
+    gap: 4,
+  },
+  photoCaption: {
+    fontFamily: 'monospace',
+    fontSize: 10,
+    color: '#6495ED',
+    letterSpacing: 0.6,
   },
   itemBody: {
     padding: 12,

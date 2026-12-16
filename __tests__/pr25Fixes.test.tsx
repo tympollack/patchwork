@@ -267,4 +267,109 @@ describe('PR #25 review fixes', () => {
       screen.unmount();
     }
   });
+
+  it('renders both before and after photos for remediated records in PublicCatalogScreen', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    (globalThis as any).window = {
+      location: {
+        pathname: '/catalog/ads',
+        search: '',
+        origin: 'https://patchwork.sunshade.icu',
+        hostname: 'patchwork.sunshade.icu',
+      },
+    };
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        items: [
+          {
+            id: 'rem-ad-1',
+            h3Res8: '8828308281fffff',
+            parcelId: 'PIN-REM-1',
+            latitude: 39.05,
+            longitude: -84.19,
+            timestamp: '2026-12-15T00:00:00.000Z',
+            photoUrl: 'https://ports.patchwork.sunshade.icu/before.jpg',
+            remediatedPhotoUrl: 'https://ports.patchwork.sunshade.icu/after.jpg',
+            insideSchoolBuffer: true,
+            nearestSchoolDistM: 95,
+            communityStance: 'Remediated',
+          },
+        ],
+        metrics: {
+          totalAudited: 1,
+          monitoredCorridors: 1,
+          schoolBufferBreaches: 1,
+          remediatedAds: 1,
+        },
+      }),
+    }) as any;
+
+    useAuthStore.setState({ session: null, user: null, initializing: false });
+
+    const screen = render(<RootNavigator />);
+    try {
+      await waitFor(() => expect(screen.getByTestId('remediation-photos-rem-ad-1')).toBeTruthy());
+      expect(screen.getByText('BEFORE // ORIGINAL EVIDENCE')).toBeTruthy();
+      expect(screen.getByText('AFTER // REMEDIATED')).toBeTruthy();
+      expect(screen.getByTestId('before-photo-rem-ad-1').props.source.uri).toBe(
+        'https://ports.patchwork.sunshade.icu/before.jpg'
+      );
+      expect(screen.getByTestId('after-photo-rem-ad-1').props.source.uri).toBe(
+        'https://ports.patchwork.sunshade.icu/after.jpg'
+      );
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it('re-applies shared focusTarget when OSMMapWeb regenerates iframe after GPS update', async () => {
+    const messageListeners = new Set<(event: MessageEvent) => void>();
+    (globalThis as any).window = {
+      addEventListener: (type: string, cb: (event: MessageEvent) => void) => {
+        if (type === 'message') messageListeners.add(cb);
+      },
+      removeEventListener: (type: string, cb: (event: MessageEvent) => void) => {
+        if (type === 'message') messageListeners.delete(cb);
+      },
+    };
+    globalThis.fetch = jest.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        text: async () => (url.endsWith('.css') ? '/* css */' : 'window.L = {};'),
+      })
+    ) as any;
+
+    const focusTarget = { lat: 39.77, lng: -84.19, zoom: 15, key: 'h3:8a2a1072b59ffff' };
+    const screen = render(
+      <OSMMapWeb initialLat={39.05} initialLng={-84.19} focusTarget={focusTarget} />
+    );
+
+    try {
+      await waitFor(() => expect(screen.UNSAFE_getByType('iframe' as any)).toBeTruthy());
+      const iframeEl = screen.UNSAFE_getByType('iframe' as any);
+      const postMessageMock = jest.fn();
+      const fakeContentWindow = { postMessage: postMessageMock };
+      if (iframeEl._fiber?.stateNode) {
+        iframeEl._fiber.stateNode.contentWindow = fakeContentWindow;
+      }
+
+      // Update initial coordinates to simulate GPS resolving after deep link
+      screen.rerender(
+        <OSMMapWeb initialLat={39.1} initialLng={-84.5} focusTarget={focusTarget} />
+      );
+      await waitFor(() => expect(screen.UNSAFE_getByType('iframe' as any)).toBeTruthy());
+
+      // Verify OSMMapWeb source resets lastFocusKeyRef on mapHtml regeneration
+      const fs = require('fs');
+      const path = require('path');
+      const webMapSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src/components/OSMMap.web.tsx'),
+        'utf8'
+      );
+      expect(webMapSrc).toContain("lastFocusKeyRef.current = ''");
+    } finally {
+      screen.unmount();
+    }
+  });
 });

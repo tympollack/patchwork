@@ -214,4 +214,67 @@ describe('web node IndexedDB store', () => {
       (globalThis as any).window = origWindow;
     }
   });
+
+  it('preserves local descriptions and persists verified status and digest across cold hydration and offline restart', async () => {
+    setVerifier('verifier-cold-hydrate', 'jwt-cold');
+    useSettingsStore.setState({ apiBase: 'https://patchwork-api.sunshade.icu' });
+
+    await useNodeStore.getState().recordUploadedCapture({
+      id: 'cold-capture-1',
+      lat: 39.15,
+      long: -84.45,
+      imageKey: 'ports/cold-capture-1.jpg',
+    });
+    await useNodeStore.getState().updateNodeDescription('cold-capture-1', 'Faces the school entrance');
+
+    // Simulate cold Ledger load before IndexedDB subscription populates memory
+    useNodeStore.setState({ nodes: [] });
+
+    const origFetch = globalThis.fetch;
+    const digest = 'b'.repeat(64);
+    globalThis.fetch = jest.fn().mockImplementation((url: string) => {
+      if (url.includes('mine=true')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            nodes: [
+              {
+                node_id: 'cold-capture-1',
+                latitude: 39.15,
+                longitude: -84.45,
+                status: 'verified',
+                sync_status: 'pending_sync',
+                image_key: 'ports/prod/cold-capture-1.jpg',
+                thumbnail_url: 'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=320/ports/prod/cold-capture-1.jpg',
+                image_url: 'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=1280/ports/prod/cold-capture-1.jpg',
+                sha256_hash: digest,
+              },
+            ],
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ nodes: [] }) });
+    }) as any;
+
+    try {
+      await useNodeStore.getState().hydrateRemoteMedia('https://patchwork-api.sunshade.icu');
+
+      const rawNodes = await readRawNodes();
+      const persisted = rawNodes.find((n) => n.id === 'cold-capture-1');
+      expect(persisted).toMatchObject({
+        description: 'Faces the school entrance',
+        status: 'verified',
+        syncStatus: 'synced',
+        sha256Hash: digest,
+      });
+
+      const inMemory = useNodeStore.getState().nodes.find((n) => n.id === 'cold-capture-1');
+      expect(inMemory?.description).toBe('Faces the school entrance');
+      expect(inMemory?.status).toBe('verified');
+      expect(inMemory?.syncStatus).toBe('synced');
+      expect(inMemory?.sha256Hash).toBe(digest);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

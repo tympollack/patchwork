@@ -46,7 +46,10 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
     const thumbnailUrl = match.thumbnail_url ?? node.thumbnailUrl ?? null;
     const sha256Hash = match.sha256_hash ?? node.sha256Hash ?? null;
     const nextStatus = match.status ?? node.status;
-    const nextSyncStatus = match.sync_status ?? node.syncStatus;
+    // Preserve client delivery confirmation: once a report is marked synced locally,
+    // server processing flags like `pending_sync` must not revert it to unsent.
+    const nextSyncStatus =
+      node.syncStatus === 'synced' ? 'synced' : (match.sync_status ?? node.syncStatus);
 
     if (
       imageKey === (node.imageKey ?? null) &&

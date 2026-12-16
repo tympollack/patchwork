@@ -211,9 +211,15 @@ function verifyCronAuth(request: Request, env: Env): boolean {
 async function fetchNode(
   env: Env,
   uploadId: string
-): Promise<{ node_id: string; status: string; latitude?: number | null; longitude?: number | null } | null> {
+): Promise<{
+  node_id: string;
+  user_id?: string | null;
+  status: string;
+  latitude?: number | null;
+  longitude?: number | null;
+} | null> {
   try {
-    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${uploadId}&select=node_id,status,latitude,longitude`;
+    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}&select=node_id,user_id,status,latitude,longitude`;
     const res = await fetch(url, {
       headers: {
         apikey: env.SUPABASE_SERVICE_KEY,
@@ -226,6 +232,7 @@ async function fetchNode(
     if (typeof res.json !== 'function') return null;
     const rows = (await res.json()) as Array<{
       node_id: string;
+      user_id?: string | null;
       status: string;
       latitude?: number | null;
       longitude?: number | null;
@@ -237,14 +244,16 @@ async function fetchNode(
 }
 
 // ---------------------------------------------------------------------------
-// Helper: Create pending node on presigned URL generation (records GPS & user)
+// Helper: Create pending node on presigned URL generation or quick report sync
 // ---------------------------------------------------------------------------
 async function createPendingNode(
   env: Env,
   uploadId: string,
   userId: string | null,
   latitude: number,
-  longitude: number
+  longitude: number,
+  syncStatus: string = 'pending_sync',
+  allowOverwrite: boolean = false
 ): Promise<void> {
   const url = `${env.SUPABASE_URL}/rest/v1/nodes?on_conflict=node_id`;
   const res = await fetch(url, {
@@ -253,7 +262,7 @@ async function createPendingNode(
       'Content-Type': 'application/json',
       apikey: env.SUPABASE_SERVICE_KEY,
       Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
-      Prefer: 'resolution=merge-duplicates',
+      Prefer: allowOverwrite ? 'resolution=merge-duplicates' : 'resolution=ignore-duplicates',
       'Accept-Profile': 'patchwork',
       'Content-Profile': 'patchwork',
     },
@@ -263,7 +272,7 @@ async function createPendingNode(
       latitude,
       longitude,
       status: 'pending',
-      sync_status: 'pending_sync',
+      sync_status: syncStatus,
     }),
   });
 
@@ -414,7 +423,21 @@ export default {
             : null;
           const userId = caller?.id ?? null;
 
-          await createPendingNode(env, nodeId, userId, body.latitude, body.longitude);
+          const existing = await fetchNode(env, nodeId);
+          if (existing) {
+            if (existing.user_id && existing.user_id !== caller?.id) {
+              return Response.json(
+                { error: 'Cannot overwrite report owned by another verifier.' },
+                { status: 403, headers: corsHeaders }
+              );
+            }
+            return Response.json(
+              { success: true, node_id: nodeId, status: existing.status },
+              { status: 200, headers: corsHeaders }
+            );
+          }
+
+          await createPendingNode(env, nodeId, userId, body.latitude, body.longitude, 'synced', false);
 
           return Response.json(
             { success: true, node_id: nodeId, status: 'pending' },

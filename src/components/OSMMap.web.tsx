@@ -312,6 +312,7 @@ export default function OSMMapWeb({
   useEffect(() => {
     isMapReadyRef.current = false;
     lastLayersPayloadRef.current = '';
+    lastFocusKeyRef.current = '';
   }, [mapHtml]);
 
   useEffect(() => {

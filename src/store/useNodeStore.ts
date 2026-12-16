@@ -1,3 +1,4 @@
+import { Q } from '@nozbe/watermelondb';
 import { database } from '../db';
 import Node from '../db/models/Node';
 import { useEffect } from 'react';
@@ -45,15 +46,25 @@ interface State {
   setNodes: (nodes: NodeData[]) => void;
 }
 
-let activeNativeSync: Promise<number> | null = null;
+const activeNativeSyncByOwner = new Map<string, Promise<number>>();
+
+function requireOwnerId(): string {
+  const userId = useAuthStore.getState().user?.id;
+  if (!userId) {
+    throw new Error('Sign in before writing offline PatchWork reports');
+  }
+  return userId;
+}
 
 export const useNodeStore = create<State>((set, get) => ({
   nodes: [],
   setNodes: (nodes) => set((state) => ({ nodes: preserveExistingMedia(nodes, state.nodes) })),
   addQuickReport: async (lat, long) => {
+    const ownerId = requireOwnerId();
     await database.write(async () => {
       await database.get('nodes').create((node) => {
         const nodeModel = node as Node;
+        nodeModel.ownerId = ownerId;
         nodeModel.lat = lat;
         nodeModel.long = long;
         nodeModel.timestamp = Date.now();
@@ -74,18 +85,21 @@ export const useNodeStore = create<State>((set, get) => ({
     }
   },
   recordUploadedCapture: async (input) => {
+    const ownerId = requireOwnerId();
     await database.write(async () => {
-      const existing = await database.get('nodes').find(input.id).catch(() => null);
+      const existing = (await database.get('nodes').find(input.id).catch(() => null)) as Node | null;
       if (existing) return;
       await database.get('nodes').create((node) => {
         const nodeModel = node as Node;
         nodeModel._raw.id = input.id;
+        nodeModel.ownerId = ownerId;
         nodeModel.lat = input.lat;
         nodeModel.long = input.long;
         nodeModel.timestamp = Date.now();
         nodeModel.status = input.status ?? 'awaiting_verification';
         nodeModel.nodeSyncStatus = input.syncStatus ?? 'synced';
         nodeModel.description = null;
+        nodeModel.imageKey = input.imageKey ?? null;
       });
     });
 
@@ -98,19 +112,39 @@ export const useNodeStore = create<State>((set, get) => ({
     }
   },
   updateNodeDescription: async (id, description) => {
-    const node = await database.get('nodes').find(id);
-    await (node as Node).updateDescription(description);
+    const ownerId = requireOwnerId();
+    const node = (await database.get('nodes').find(id)) as Node;
+    if (node.ownerId !== ownerId) {
+      throw new Error('PatchWork report not found for the signed-in verifier');
+    }
+    await node.updateDescription(description);
   },
   markSynced: async (id: string) => {
+    const ownerId = requireOwnerId();
     const node = (await database.get('nodes').find(id)) as Node;
+    if (node.ownerId !== ownerId) {
+      throw new Error('PatchWork report not found for the signed-in verifier');
+    }
     await node.markSynced();
   },
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
-    if (activeNativeSync) return activeNativeSync;
+    let ownerId: string;
+    try {
+      ownerId = requireOwnerId();
+    } catch (e) {
+      console.warn('syncPendingReports error:', e);
+      return 0;
+    }
 
-    activeNativeSync = (async () => {
+    const existing = activeNativeSyncByOwner.get(ownerId);
+    if (existing) return existing;
+
+    const runDrain = async (): Promise<number> => {
       try {
-        const allNodes = (await database.get('nodes').query().fetch()) as Node[];
+        const allNodes = (await database
+          .get('nodes')
+          .query(Q.where('owner_id', ownerId))
+          .fetch()) as Node[];
         const pending = allNodes.filter((n) => n.nodeSyncStatus === 'pending_sync');
         if (pending.length === 0) return 0;
 
@@ -157,15 +191,22 @@ export const useNodeStore = create<State>((set, get) => ({
       } catch (e) {
         console.warn('syncPendingReports error:', e);
         return 0;
-      } finally {
-        activeNativeSync = null;
       }
-    })();
+    };
 
-    return activeNativeSync;
+    const drainPromise = runDrain().finally(() => {
+      if (activeNativeSyncByOwner.get(ownerId) === drainPromise) {
+        activeNativeSyncByOwner.delete(ownerId);
+      }
+    });
+
+    activeNativeSyncByOwner.set(ownerId, drainPromise);
+    return drainPromise;
   },
   hydrateRemoteMedia: async (apiBase?: string) => {
     try {
+      const ownerId = useAuthStore.getState().user?.id;
+      if (!ownerId) return;
       const base = (apiBase || useSettingsStore.getState().apiBase || '').trim();
       if (!base) return;
       const authToken = useAuthStore.getState().session?.access_token ?? null;
@@ -176,63 +217,103 @@ export const useNodeStore = create<State>((set, get) => ({
       ]);
 
       const remoteList = [...bboxRemote, ...ownedRemote];
-      if (ownedRemote.length > 0) {
-        const localIds = new Set(current.map((n) => n.id));
-        const missing = ownedRemote.filter((remote) => {
-          const id = remote.node_id || remote.id;
-          return Boolean(id && !localIds.has(id));
-        });
-        if (missing.length > 0) {
-          await database.write(async () => {
-            for (const remote of missing) {
-              const id = remote.node_id || remote.id;
-              if (!id) continue;
-              const existing = await database.get('nodes').find(id).catch(() => null);
-              if (existing) continue;
-              await database.get('nodes').create((node) => {
-                const nodeModel = node as Node;
-                nodeModel._raw.id = id;
-                nodeModel.lat = typeof remote.latitude === 'number' ? remote.latitude : 0;
-                nodeModel.long = typeof remote.longitude === 'number' ? remote.longitude : 0;
-                nodeModel.timestamp = remote.created_at ? Date.parse(remote.created_at) || Date.now() : Date.now();
-                nodeModel.status = remote.status ?? 'awaiting_verification';
-                nodeModel.nodeSyncStatus = remote.sync_status ?? 'synced';
-                nodeModel.description = null;
-              });
-            }
-          });
-        }
-      }
-
       if (!remoteList.length) return;
-      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteList) }));
+
+      const ownedIds = new Set(
+        ownedRemote.map((r) => r.node_id || r.id).filter((id): id is string => Boolean(id))
+      );
+
+      await database.write(async () => {
+        const seen = new Set<string>();
+        for (const remote of [...ownedRemote, ...bboxRemote]) {
+          const id = remote.node_id || remote.id;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+
+          const existing = (await database.get('nodes').find(id).catch(() => null)) as Node | null;
+          if (existing) {
+            if (existing.ownerId !== ownerId) continue;
+            await existing.update((n: any) => {
+              if (remote.status) n.status = remote.status;
+              if (existing.nodeSyncStatus !== 'synced' && remote.sync_status) {
+                n.nodeSyncStatus = remote.sync_status;
+              }
+              if (remote.image_key !== undefined) n.imageKey = remote.image_key ?? existing.imageKey ?? null;
+              if (remote.image_url !== undefined) n.imageUrl = remote.image_url ?? existing.imageUrl ?? null;
+              if (remote.thumbnail_url !== undefined) n.thumbnailUrl = remote.thumbnail_url ?? existing.thumbnailUrl ?? null;
+              if (remote.sha256_hash !== undefined) n.sha256Hash = remote.sha256_hash ?? existing.sha256Hash ?? null;
+            });
+          } else if (ownedIds.has(id)) {
+            await database.get('nodes').create((node) => {
+              const nodeModel = node as Node;
+              nodeModel._raw.id = id;
+              nodeModel.ownerId = ownerId;
+              nodeModel.lat = typeof remote.latitude === 'number' ? remote.latitude : 0;
+              nodeModel.long = typeof remote.longitude === 'number' ? remote.longitude : 0;
+              nodeModel.timestamp = remote.created_at ? Date.parse(remote.created_at) || Date.now() : Date.now();
+              nodeModel.status = remote.status ?? 'awaiting_verification';
+              nodeModel.nodeSyncStatus = 'synced';
+              nodeModel.description = null;
+              nodeModel.imageKey = remote.image_key ?? null;
+              nodeModel.imageUrl = remote.image_url ?? null;
+              nodeModel.thumbnailUrl = remote.thumbnail_url ?? null;
+              nodeModel.sha256Hash = remote.sha256_hash ?? null;
+            });
+          }
+        }
+      });
+
+      if (useAuthStore.getState().user?.id === ownerId) {
+        set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteList) }));
+      }
     } catch {
       // Offline or unavailable; keep local/map fallback
     }
   },
 }));
 
-// Hook to subscribe to database changes
+useAuthStore.subscribe((state, previousState) => {
+  if (state.user?.id !== previousState.user?.id) {
+    useNodeStore.setState({ nodes: [] });
+  }
+});
+
+// Hook to subscribe to database changes scoped to the signed-in verifier
 export function useNodeSubscription() {
   const setNodes = useNodeStore((s) => s.setNodes);
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+
   useEffect(() => {
+    if (!userId) {
+      setNodes([]);
+      return undefined;
+    }
+
     const collection = database.get('nodes');
-    const subscription = collection.query().observe().subscribe((records) => {
-      const mapped = records.map((r) => {
-        const node = r as Node;
-        return {
-          id: node.id,
-          lat: node.lat,
-          long: node.long,
-          timestamp: node.timestamp,
-          status: node.status,
-          syncStatus: node.nodeSyncStatus,
-          description: node.description,
-        };
+    const subscription = collection
+      .query(Q.where('owner_id', userId))
+      .observe()
+      .subscribe((records) => {
+        if (useAuthStore.getState().user?.id !== userId) return;
+        const mapped = records.map((r) => {
+          const node = r as Node;
+          return {
+            id: node.id,
+            lat: node.lat,
+            long: node.long,
+            timestamp: node.timestamp,
+            status: node.status,
+            syncStatus: node.nodeSyncStatus,
+            description: node.description,
+            imageKey: node.imageKey ?? null,
+            imageUrl: node.imageUrl ?? null,
+            thumbnailUrl: node.thumbnailUrl ?? null,
+            sha256Hash: node.sha256Hash ?? null,
+          };
+        });
+        setNodes(mapped);
       });
-      setNodes(mapped);
-    });
     useNodeStore.getState().syncPendingReports().catch(() => {});
     return () => subscription.unsubscribe();
-  }, [setNodes]);
+  }, [setNodes, userId]);
 }

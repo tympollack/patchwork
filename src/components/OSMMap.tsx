@@ -286,6 +286,12 @@ export default function OSMMap({
     [initialLat, initialLng]
   );
 
+  useEffect(() => {
+    isMapReadyRef.current = false;
+    lastLayersPayloadRef.current = '';
+    lastFocusKeyRef.current = '';
+  }, [mapHtml]);
+
   // Dynamically update layers when hexagons, markers, or mask mode change (without recreating map)
   useEffect(() => {
     if (!isMapReadyRef.current) return;

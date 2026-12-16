@@ -7,6 +7,7 @@ import {
   fetchRemoteNodeMedia,
   mergeRemoteNodeMedia,
   preserveExistingMedia,
+  type RemoteNodeMediaPayload,
 } from '../utils/nodeMedia';
 
 export interface UploadedCaptureInput {
@@ -201,6 +202,103 @@ async function updateOwnedNode(id: string, ownerId: string, update: (record: Sto
   return updated;
 }
 
+async function upsertRemoteNodesInDb(
+  ownerId: string,
+  ownedPayloads: RemoteNodeMediaPayload[],
+  updateOnlyPayloads: RemoteNodeMediaPayload[] = []
+): Promise<boolean> {
+  let mutated = false;
+  await withTransaction('readwrite', async (store) => {
+    const applyUpdate = (existing: StoredNode, remote: RemoteNodeMediaPayload): StoredNode => {
+      const nextStatus = remote.status ?? existing.status;
+      const nextSyncStatus =
+        existing.syncStatus === 'synced' ? 'synced' : (remote.sync_status ?? existing.syncStatus);
+      const nextImageKey = remote.image_key ?? existing.imageKey ?? null;
+      const nextImageUrl = remote.image_url ?? existing.imageUrl ?? null;
+      const nextThumbnailUrl = remote.thumbnail_url ?? existing.thumbnailUrl ?? null;
+      const nextSha256 = remote.sha256_hash ?? existing.sha256Hash ?? null;
+
+      return {
+        ...existing,
+        status: nextStatus,
+        syncStatus: nextSyncStatus,
+        imageKey: nextImageKey,
+        imageUrl: nextImageUrl,
+        thumbnailUrl: nextThumbnailUrl,
+        sha256Hash: nextSha256,
+      };
+    };
+
+    const seenIds = new Set<string>();
+
+    for (const remote of ownedPayloads) {
+      const id = remote.node_id || remote.id;
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const existing = await requestPromise(store.get(id) as IDBRequest<StoredNode | undefined>);
+      if (existing) {
+        if (existing.ownerId !== ownerId) continue;
+        const next = applyUpdate(existing, remote);
+        if (
+          next.status !== existing.status ||
+          next.syncStatus !== existing.syncStatus ||
+          next.imageKey !== existing.imageKey ||
+          next.imageUrl !== existing.imageUrl ||
+          next.thumbnailUrl !== existing.thumbnailUrl ||
+          next.sha256Hash !== existing.sha256Hash
+        ) {
+          await requestPromise(store.put(next));
+          mutated = true;
+        }
+      } else {
+        const record: StoredNode = {
+          id,
+          ownerId,
+          lat: typeof remote.latitude === 'number' ? remote.latitude : 0,
+          long: typeof remote.longitude === 'number' ? remote.longitude : 0,
+          timestamp: remote.created_at ? Date.parse(remote.created_at) || Date.now() : Date.now(),
+          status: remote.status ?? 'awaiting_verification',
+          syncStatus: 'synced',
+          description: null,
+          imageKey: remote.image_key ?? null,
+          imageUrl: remote.image_url ?? null,
+          thumbnailUrl: remote.thumbnail_url ?? null,
+          sha256Hash: remote.sha256_hash ?? null,
+        };
+        await requestPromise(store.put(record));
+        mutated = true;
+      }
+    }
+
+    for (const remote of updateOnlyPayloads) {
+      const id = remote.node_id || remote.id;
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const existing = await requestPromise(store.get(id) as IDBRequest<StoredNode | undefined>);
+      if (!existing || existing.ownerId !== ownerId) continue;
+      const next = applyUpdate(existing, remote);
+      if (
+        next.status !== existing.status ||
+        next.syncStatus !== existing.syncStatus ||
+        next.imageKey !== existing.imageKey ||
+        next.imageUrl !== existing.imageUrl ||
+        next.thumbnailUrl !== existing.thumbnailUrl ||
+        next.sha256Hash !== existing.sha256Hash
+      ) {
+        await requestPromise(store.put(next));
+        mutated = true;
+      }
+    }
+  });
+
+  if (mutated) {
+    notifyNodesChanged(ownerId);
+  }
+  return mutated;
+}
+
 function createNodeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID().replace(/-/g, '');
@@ -378,42 +476,18 @@ export const useNodeStore = create<State>((set, get) => ({
         ownerId ? fetchOwnedRemoteNodes(base, globalThis.fetch, authToken) : Promise.resolve([]),
       ]);
 
-      const remoteById = new Map<string, (typeof ownedRemote)[number]>();
-      for (const item of [...bboxRemote, ...ownedRemote]) {
-        const id = item.node_id || item.id;
-        if (id) remoteById.set(id, item);
-      }
-
-      if (ownerId && ownedRemote.length > 0) {
-        const localIds = new Set(current.map((n) => n.id));
-        for (const remote of ownedRemote) {
-          const id = remote.node_id || remote.id;
-          if (!id || localIds.has(id)) continue;
-          const record: StoredNode = {
-            id,
-            ownerId,
-            lat: typeof remote.latitude === 'number' ? remote.latitude : 0,
-            long: typeof remote.longitude === 'number' ? remote.longitude : 0,
-            timestamp: remote.created_at ? Date.parse(remote.created_at) || Date.now() : Date.now(),
-            status: remote.status ?? 'awaiting_verification',
-            syncStatus: remote.sync_status ?? 'synced',
-            description: null,
-            imageKey: remote.image_key ?? null,
-            imageUrl: remote.image_url ?? null,
-            thumbnailUrl: remote.thumbnail_url ?? null,
-            sha256Hash: remote.sha256_hash ?? null,
-          };
-          await putNode(record);
-        }
+      const remoteList = [...bboxRemote, ...ownedRemote];
+      if (ownerId && remoteList.length > 0) {
+        await upsertRemoteNodesInDb(ownerId, ownedRemote, bboxRemote);
         if (isCurrentOwner(ownerId)) {
           const refreshed = await listNodesForOwner(ownerId);
-          set({ nodes: mergeRemoteNodeMedia(refreshed, Array.from(remoteById.values())) });
+          set({ nodes: mergeRemoteNodeMedia(refreshed, remoteList) });
           return;
         }
       }
 
-      if (!remoteById.size) return;
-      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, Array.from(remoteById.values())) }));
+      if (!remoteList.length) return;
+      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteList) }));
     } catch {
       // Offline or unavailable; keep local/map fallback
     }
