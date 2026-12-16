@@ -21,6 +21,7 @@ import {
 import { AtmosphericBadge } from '@digitalcanopy/ui';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
+import { createNodeShortlink } from '../services/shortlinks';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -80,6 +81,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
   const translateY = useRef(new Animated.Value(32)).current;
   const opacity    = useRef(new Animated.Value(0)).current;
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   // Slide-up + fade-in entry animation
   useEffect(() => {
@@ -102,6 +104,17 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
       await Clipboard.setStringAsync(node.verification_hash);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — silently no-op
+    }
+  };
+
+  const handleShareLink = async () => {
+    try {
+      const { shortUrl } = await createNodeShortlink(node.id);
+      await Clipboard.setStringAsync(shortUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
     } catch {
       // clipboard unavailable — silently no-op
     }
@@ -196,12 +209,30 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
       {/* ── COORDINATES ───────────────────────────────────────────────────── */}
       <View style={styles.section}>
         <Text style={styles.sectionLabel}>{'// '}COORDINATES</Text>
-        <Text style={styles.coordText}>
-          {'LAT '}
-          {node.coordinates.lat.toFixed(6)}
-          {'   LNG '}
-          {node.coordinates.lng.toFixed(6)}
-        </Text>
+        <View style={styles.hashRow}>
+          <Text style={styles.coordText}>
+            {'LAT '}
+            {node.coordinates.lat.toFixed(6)}
+            {'   LNG '}
+            {node.coordinates.lng.toFixed(6)}
+          </Text>
+          <HudButton
+            testID="share-node-link-btn"
+            label={linkCopied ? 'LINK COPIED' : 'SHARE LINK'}
+            tone="ghost"
+            size="sm"
+            onPress={handleShareLink}
+            icon={(
+              <Ionicons
+                name={linkCopied ? 'checkmark' : 'link-outline'}
+                size={11}
+                color={linkCopied ? '#00FF88' : '#00FFFF'}
+              />
+            )}
+            style={[styles.copyBtn, linkCopied && styles.copyBtnActive]}
+            textStyle={linkCopied ? styles.copyLabelActive : undefined}
+          />
+        </View>
       </View>
 
       <View style={styles.divider} />

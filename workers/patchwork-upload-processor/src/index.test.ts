@@ -771,3 +771,50 @@ describe('Worker Scheduled Handler (worker.scheduled)', () => {
     expect(result).toEqual({ ok: true, job: 'archive-nodes', archived: 1 });
   });
 });
+
+describe('POST /api/links/shorten proxy (TASK-LNK-DOGFOOD-PATCHWORK)', () => {
+  it('forwards valid destination URLs to Links API and rejects invalid destinations', async () => {
+    const env = makeEnv();
+
+    const badRes = await worker.fetch(
+      new Request('https://worker.test/api/links/shorten', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ destination: 'javascript:alert(1)' }),
+      }),
+      env as any
+    );
+    expect(badRes.status).toBe(400);
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        id: 'lnk_pw_proxy',
+        slug: 'pw-proxy',
+        short_url: 'https://links.sunshade.icu/pw-proxy/patchwork',
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const okRes = await worker.fetch(
+      new Request('https://worker.test/api/links/shorten', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          destination: 'https://patchwork.pages.dev/?node=node-1',
+          channel: 'patchwork',
+        }),
+      }),
+      env as any
+    );
+
+    expect(okRes.status).toBe(201);
+    const body = (await okRes.json()) as any;
+    expect(body.short_url).toBe('https://links.sunshade.icu/pw-proxy/patchwork');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://links.sunshade.icu/api/v1/links',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+});

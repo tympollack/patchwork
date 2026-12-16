@@ -62,6 +62,8 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   /** Whether hardware attestation is strictly enforced ("true" or undefined/false) */
   REQUIRE_HARDWARE_ATTESTATION?: string;
+  /** Optional override for SunShade Universal Links API origin */
+  LINKS_API_URL?: string;
   /** Deployment environment name from wrangler.toml [vars] */
   ENVIRONMENT?: string;
   /** Optional CI build metadata overrides */
@@ -602,6 +604,47 @@ export default {
         return Response.json(
           { error: 'Failed to generate upload URL.' },
           { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+
+    // POST /api/links/shorten — Same-origin proxy to SunShade Links API (avoids browser CORS preflight)
+    if (url.pathname === '/api/links/shorten') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const destination = typeof body?.destination === 'string' ? body.destination.trim() : '';
+      if (!destination || !/^https?:\/\//i.test(destination)) {
+        return Response.json(
+          { error: 'A valid http(s) destination URL is required.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+
+      const linksBaseUrl = (env.LINKS_API_URL || 'https://links.sunshade.icu').replace(/\/+$/, '');
+      try {
+        const upstreamRes = await fetch(`${linksBaseUrl}/api/v1/links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'x-tenant-id': 'patchwork',
+          },
+          body: JSON.stringify({
+            ...body,
+            destination,
+            tenant_id: typeof body?.tenant_id === 'string' ? body.tenant_id : 'patchwork',
+          }),
+        });
+
+        const payload = await upstreamRes.json().catch(() => ({}));
+        return Response.json(payload, { status: upstreamRes.status, headers: corsHeaders });
+      } catch (err: any) {
+        return Response.json(
+          { error: `Links upstream unavailable: ${err?.message || 'unknown error'}` },
+          { status: 502, headers: corsHeaders }
         );
       }
     }
