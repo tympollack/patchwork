@@ -1,4 +1,4 @@
-import { StyleSheet, View, Text } from 'react-native';
+import { Platform, StyleSheet, View, Text } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
@@ -14,6 +14,8 @@ import { H3HexagonCell } from '../types/h3';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill from './ui/StatusPill';
+import { buildStandaloneH3Cell, parsePatchworkDeepLink } from '../services/shortlinks';
+import { supabase } from '../lib/supabase';
 
 
 export default function MapScreen() {
@@ -33,6 +35,7 @@ export default function MapScreen() {
   const [toastMsg, setToastMsg] = useState('');
   const [selectedNode, setSelectedNode] = useState<TrustNodeData | null>(null);
   const [selectedHexIndex, setSelectedHexIndex] = useState<string | null>(null);
+  const [standaloneHexagon, setStandaloneHexagon] = useState<H3HexagonCell | null>(null);
 
   // Compute H3 Resolution-10 Hexagonal aggregation
   const hexagons = useMemo(() => aggregateNodesToH3Hexagons(nodes, { resolution: 10 }), [nodes]);
@@ -40,8 +43,91 @@ export default function MapScreen() {
   // Memoize marker representations from WatermelonDB nodes to prevent unnecessary map redraws
   const markers = useMemo(() => nodes.map((n: any) => ({ id: n.id, lat: n.lat, lng: n.long, status: n.status })), [nodes]);
 
-  // Derive active selected hexagon from current aggregate; updates dynamically if nodes change
-  const selectedHexagon = useMemo(() => (selectedHexIndex ? hexagons.find((h) => h.h3Index === selectedHexIndex) || null : null), [hexagons, selectedHexIndex]);
+  // Derive active selected hexagon from current aggregate or standalone deep-linked H3 cell
+  const selectedHexagon = useMemo(() => {
+    if (!selectedHexIndex) return null;
+    return hexagons.find((h) => h.h3Index === selectedHexIndex) || (standaloneHexagon?.h3Index === selectedHexIndex ? standaloneHexagon : null);
+  }, [hexagons, selectedHexIndex, standaloneHexagon]);
+  const deepLinkAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const { nodeId, h3Index } = parsePatchworkDeepLink(window.location.search);
+    if (!nodeId && !h3Index) {
+      deepLinkAppliedRef.current = true;
+      return;
+    }
+
+    if (h3Index) {
+      const targetHex = hexagons.find((h) => h.h3Index === h3Index) || buildStandaloneH3Cell(h3Index);
+      if (targetHex) {
+        setStandaloneHexagon(hexagons.some((h) => h.h3Index === h3Index) ? null : targetHex);
+        setSelectedHexIndex(targetHex.h3Index);
+        setSelectedNode(null);
+      } else {
+        setToastMsg('INVALID H3 CELL LINK');
+        setShowConfirm(true);
+        setTimeout(() => setShowConfirm(false), 3000);
+      }
+      deepLinkAppliedRef.current = true;
+      return;
+    }
+
+    if (nodeId) {
+      const targetNode = nodes.find((n: any) => n.id === nodeId);
+      if (targetNode) {
+        setSelectedNode(dbNodeToTrustData(targetNode));
+        setSelectedHexIndex(null);
+        deepLinkAppliedRef.current = true;
+        return;
+      }
+
+      let cancelled = false;
+      const timer = setTimeout(async () => {
+        if (cancelled || deepLinkAppliedRef.current) return;
+        deepLinkAppliedRef.current = true;
+        try {
+          const { data, error } = await supabase
+            .schema('patchwork')
+            .from('nodes')
+            .select('node_id,latitude,longitude,status,created_at,sha256_hash')
+            .eq('node_id', nodeId)
+            .maybeSingle();
+
+          if (cancelled) return;
+          if (!error && data) {
+            setSelectedNode(
+              dbNodeToTrustData({
+                id: data.node_id,
+                lat: data.latitude,
+                long: data.longitude,
+                status: data.status,
+                timestamp: data.created_at,
+                sha256_hash: data.sha256_hash,
+              })
+            );
+            setSelectedHexIndex(null);
+            return;
+          }
+        } catch {
+          // Fall through to explicit unavailable toast
+        }
+
+        if (!cancelled) {
+          setToastMsg('REPORT UNAVAILABLE OR LOCAL-ONLY');
+          setShowConfirm(true);
+          setTimeout(() => setShowConfirm(false), 3000);
+        }
+      }, 250);
+
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+  }, [nodes, hexagons]);
   // Keep a ref to current mode so event callbacks don't capture stale closures
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
@@ -197,8 +283,8 @@ export default function MapScreen() {
       {showConfirm && (
         <StatusPill
           label={toastMsg}
-          tone={toastMsg.includes('ERROR') ? 'error' : 'telemetry'}
-          pulse={!toastMsg.includes('ERROR')}
+          tone={toastMsg.includes('ERROR') || toastMsg.includes('UNAVAILABLE') || toastMsg.includes('INVALID') ? 'error' : 'telemetry'}
+          pulse={!(toastMsg.includes('ERROR') || toastMsg.includes('UNAVAILABLE') || toastMsg.includes('INVALID'))}
           style={styles.confirmToast}
           textStyle={styles.confirmText}
         />

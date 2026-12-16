@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import RootNavigator from './src/navigation/RootNavigator';
-import { supabase } from './src/lib/supabase';
+import { getSupabaseConfig, migrateLegacyWebSession, supabase } from './src/lib/supabase';
 import type { Session } from '@supabase/supabase-js';
 import { useAuthStore } from './src/store/useAuthStore';
 import { PatchworkTelemetryProvider } from './src/services/telemetry';
@@ -47,17 +47,25 @@ export default function App() {
       return;
     }
 
-    // Restore any persisted session, then clear the initializing flag so the
-    // navigator can decide between AuthScreen and the tab navigator without flash.
-    supabase.auth.getSession().then(({ data }) => {
+    let active = true;
+
+    // Restore any persisted session (migrating legacy AsyncStorage/localStorage web tokens into SSO cookies if needed),
+    // then clear the initializing flag so the navigator can decide between AuthScreen and the tab navigator without flash.
+    (async () => {
+      await migrateLegacyWebSession(supabase, getSupabaseConfig()).catch(() => false);
+      const { data } = await supabase.auth.getSession();
+      if (!active) return;
       setSession(data.session);
       setInitializing(false);
-    });
+    })();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
     });
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   return (

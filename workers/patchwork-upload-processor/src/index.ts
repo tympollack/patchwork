@@ -25,6 +25,12 @@
 import { latLngToCell } from 'h3-js';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  buildHealthPayload,
+  extractDigitalCanopyDependencies,
+  type DeploymentEnvironment,
+} from '@digitalcanopy/health';
+import workerPackageJson from '../package.json';
 
 // ---------------------------------------------------------------------------
 // Environment & Bindings (wrangler.toml + wrangler secret put)
@@ -60,6 +66,14 @@ export interface Env {
   R2_PUBLIC_BASE_URL?: string;
   /** Toggle for /cdn-cgi/image/ transformations (defaults enabled when R2_PUBLIC_BASE_URL is set) */
   IMAGE_TRANSFORM_ENABLED?: string;
+  /** Optional override for SunShade Universal Links API origin */
+  LINKS_API_URL?: string;
+  /** Deployment environment name from wrangler.toml [vars] */
+  ENVIRONMENT?: string;
+  /** Optional CI build metadata overrides */
+  GIT_COMMIT_SHA?: string;
+  GIT_BRANCH?: string;
+  BUILD_TIME?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -324,12 +338,55 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    // Health check
-    if (url.pathname === '/health' || url.pathname === '/') {
-      return Response.json(
-        { status: 'ok', timestamp: new Date().toISOString() },
-        { headers: corsHeaders }
+    // Health check (canonical @digitalcanopy/health on /health and /api/health)
+    if (url.pathname === '/health' || url.pathname === '/api/health' || url.pathname === '/') {
+      const normalizedEnv: DeploymentEnvironment =
+        env.ENVIRONMENT === 'production'
+          ? 'production'
+          : env.ENVIRONMENT === 'preview'
+            ? 'preview'
+            : env.ENVIRONMENT === 'development'
+              ? 'development'
+              : 'staging';
+
+      const healthEnv: Record<string, string | undefined> = {
+        SUPABASE_URL: env.SUPABASE_URL,
+        SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY,
+        APP_ENV: normalizedEnv,
+        GIT_COMMIT_SHA: env.GIT_COMMIT_SHA,
+        GIT_BRANCH: env.GIT_BRANCH,
+        BUILD_TIME: env.BUILD_TIME,
+        INTERNAL_HEALTH_TOKEN: env.CRON_SECRET,
+      };
+
+      const payload = await buildHealthPayload(
+        {
+          appId: 'patchwork-upload-processor',
+          displayName: 'PatchWork Upload Processor Worker',
+          version: workerPackageJson.version,
+          env: healthEnv,
+          includeSystemMetrics: false,
+          supabase: env.SUPABASE_URL
+            ? { url: env.SUPABASE_URL, anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY }
+            : false,
+        },
+        { request }
       );
+
+      if (Object.keys(payload.dependencies?.digitalCanopy ?? {}).length === 0) {
+        payload.dependencies = extractDigitalCanopyDependencies(
+          workerPackageJson as unknown as Record<string, unknown>
+        );
+      }
+
+      const httpStatus = payload.status === 'unhealthy' ? 503 : 200;
+      return Response.json(payload, {
+        status: httpStatus,
+        headers: {
+          ...corsHeaders,
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      });
     }
 
     // /api/nodes — Bounding box query (GET) and offline report synchronization (POST)
@@ -571,6 +628,47 @@ export default {
         return Response.json(
           { error: 'Failed to generate upload URL.' },
           { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+
+    // POST /api/links/shorten — Same-origin proxy to SunShade Links API (avoids browser CORS preflight)
+    if (url.pathname === '/api/links/shorten') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const destination = typeof body?.destination === 'string' ? body.destination.trim() : '';
+      if (!destination || !/^https?:\/\//i.test(destination)) {
+        return Response.json(
+          { error: 'A valid http(s) destination URL is required.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+
+      const linksBaseUrl = (env.LINKS_API_URL || 'https://links.sunshade.icu').replace(/\/+$/, '');
+      try {
+        const upstreamRes = await fetch(`${linksBaseUrl}/api/v1/links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'x-tenant-id': 'patchwork',
+          },
+          body: JSON.stringify({
+            ...body,
+            destination,
+            tenant_id: typeof body?.tenant_id === 'string' ? body.tenant_id : 'patchwork',
+          }),
+        });
+
+        const payload = await upstreamRes.json().catch(() => ({}));
+        return Response.json(payload, { status: upstreamRes.status, headers: corsHeaders });
+      } catch (err: any) {
+        return Response.json(
+          { error: `Links upstream unavailable: ${err?.message || 'unknown error'}` },
+          { status: 502, headers: corsHeaders }
         );
       }
     }

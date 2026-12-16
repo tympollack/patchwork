@@ -77,15 +77,40 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
     vi.restoreAllMocks();
   });
 
-  it('GET /health returns 200 with status ok and timestamp', async () => {
+  it('GET /health returns 200 with canonical @digitalcanopy/health payload and database check', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+    }));
+
     const req = new Request('https://worker.test/health');
-    const env = makeEnv();
+    const env = makeEnv({ ENVIRONMENT: 'staging' });
+    const res = await worker.fetch(req, env as any);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toContain('no-store');
+    const body = (await res.json()) as any;
+    expect(body.status).toBe('healthy');
+    expect(body.appId).toBe('patchwork-upload-processor');
+    expect(body.timestamp).toBeDefined();
+    expect(body.build?.environment).toBe('staging');
+    expect(body.checks?.database?.status).toBe('up');
+    expect(body.dependencies?.digitalCanopy?.['@digitalcanopy/health']).toBeDefined();
+  });
+
+  it('GET /api/health returns canonical @digitalcanopy/health telemetry and degraded when Supabase is down', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network error')));
+
+    const req = new Request('https://worker.test/api/health');
+    const env = makeEnv({ ENVIRONMENT: 'production' });
     const res = await worker.fetch(req, env as any);
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
-    expect(body.status).toBe('ok');
-    expect(body.timestamp).toBeDefined();
+    expect(body.status).toBe('degraded');
+    expect(body.appId).toBe('patchwork-upload-processor');
+    expect(body.build?.environment).toBe('production');
+    expect(body.checks?.database?.status).toBe('down');
   });
 
   it('OPTIONS returns 204 with CORS headers', async () => {
@@ -819,5 +844,49 @@ describe('GET /api/nodes Edge Image Transformations (PTW-10)', () => {
     const unsetBody = (await unsetRes.json()) as any;
     expect(unsetBody.nodes[0].thumbnail_url).toBeNull();
     expect(unsetBody.nodes[0].image_url).toBeNull();
+describe('POST /api/links/shorten proxy (TASK-LNK-DOGFOOD-PATCHWORK)', () => {
+  it('forwards valid destination URLs to Links API and rejects invalid destinations', async () => {
+    const env = makeEnv();
+
+    const badRes = await worker.fetch(
+      new Request('https://worker.test/api/links/shorten', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ destination: 'javascript:alert(1)' }),
+      }),
+      env as any
+    );
+    expect(badRes.status).toBe(400);
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        id: 'lnk_pw_proxy',
+        slug: 'pw-proxy',
+        short_url: 'https://links.sunshade.icu/pw-proxy/patchwork',
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const okRes = await worker.fetch(
+      new Request('https://worker.test/api/links/shorten', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          destination: 'https://patchwork.pages.dev/?node=node-1',
+          channel: 'patchwork',
+        }),
+      }),
+      env as any
+    );
+
+    expect(okRes.status).toBe(201);
+    const body = (await okRes.json()) as any;
+    expect(body.short_url).toBe('https://links.sunshade.icu/pw-proxy/patchwork');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://links.sunshade.icu/api/v1/links',
+      expect.objectContaining({ method: 'POST' })
+    );
   });
 });
