@@ -62,6 +62,10 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   /** Whether hardware attestation is strictly enforced ("true" or undefined/false) */
   REQUIRE_HARDWARE_ATTESTATION?: string;
+  /** Optional public R2 base origin for Cloudflare Edge Image Transformations (PTW-10) */
+  R2_PUBLIC_BASE_URL?: string;
+  /** Toggle for /cdn-cgi/image/ transformations (defaults enabled when R2_PUBLIC_BASE_URL is set) */
+  IMAGE_TRANSFORM_ENABLED?: string;
   /** Optional override for SunShade Universal Links API origin */
   LINKS_API_URL?: string;
   /** Deployment environment name from wrangler.toml [vars] */
@@ -84,6 +88,24 @@ interface R2EventMessage {
     etag: string;
   };
   action: 'PutObject' | 'CopyObject' | 'CompleteMultipartUpload' | 'DeleteObject';
+}
+
+export function buildEdgeImageUrl(
+  imageKey: string | null | undefined,
+  env: Pick<Env, 'R2_PUBLIC_BASE_URL' | 'IMAGE_TRANSFORM_ENABLED'>,
+  variant: 'thumbnail' | 'detail' = 'detail'
+): string | null {
+  const key = imageKey?.trim().replace(/^\/+/, '');
+  const baseUrl = env.R2_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+  if (!key || !baseUrl) return null;
+
+  if (env.IMAGE_TRANSFORM_ENABLED === 'false') {
+    return `${baseUrl}/${key}`;
+  }
+
+  const width = variant === 'thumbnail' ? 320 : 1280;
+  const quality = variant === 'thumbnail' ? 75 : 85;
+  return `${baseUrl}/cdn-cgi/image/width=${width},quality=${quality},format=auto,fit=scale-down/${key}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -471,6 +493,8 @@ export default {
           status: r.status,
           sync_status: r.sync_status,
           image_key: r.image_key ?? null,
+          image_url: buildEdgeImageUrl(r.image_key, env, 'detail'),
+          thumbnail_url: buildEdgeImageUrl(r.image_key, env, 'thumbnail'),
           h3_index: r.h3_index ?? null,
           created_at: r.created_at,
         }));

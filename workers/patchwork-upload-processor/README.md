@@ -34,6 +34,8 @@ Consolidated Cloudflare Worker replacing the retired Render backend and AWS Lamb
 - `WEBHOOK_URL`: Target URL for the critter bounty webhook.
 - `ALLOWED_ORIGINS`: Allowed CORS origins for web clients (`*` or comma-separated list e.g. `https://patchwork.app,http://localhost:8081`).
 - `REQUIRE_HARDWARE_ATTESTATION`: Set to `"true"` to enforce hardware attestation headers (`x-device-attestation` / `x-hardware-attestation`) on upload requests.
+- `R2_PUBLIC_BASE_URL`: Public R2 custom domain attached to the production `patchwork-ports` bucket (`https://ports-stag.patchwork.sunshade.icu` for staging, `https://ports.patchwork.sunshade.icu` for production) with Cloudflare Image Transformations enabled on the zone so `GET /api/nodes` returns `/cdn-cgi/image/` `image_url` and `thumbnail_url` variants (`PTW-10`).
+- `IMAGE_TRANSFORM_ENABLED`: Set to `"true"` (default) to emit `/cdn-cgi/image/` transformation URLs, or `"false"` to fall back to raw public R2 object URLs.
 
 ### R2 Event Notification Setup
 To route staging bucket upload events (`object-create`) into the Cloudflare Queue, provision the notification rule via Wrangler:

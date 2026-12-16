@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ScrollView,
   RefreshControl,
@@ -20,6 +20,7 @@ import { ModalShell, SelectableTile } from '@digitalcanopy/ui';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill';
+import { getTransformedImageUrl } from '../utils/imageTransform';
 import { createNodeShortlink } from '../services/shortlinks';
 
 // Enable LayoutAnimation for Android
@@ -56,6 +57,9 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
   const color = statusColor(item.status, item.syncStatus);
   const indicator = statusIndicator(item.status, item.syncStatus);
   const isEditable = item.status === 'awaiting_verification' || item.syncStatus === 'pending_sync';
+  const resolvedThumbnailUri =
+    getTransformedImageUrl(item.thumbnailUrl || item.imageUrl || item.imageKey, 'thumbnail') ||
+    `https://static-maps.yandex.ru/1.x/?ll=${item.long},${item.lat}&z=15&l=map&size=200,200`;
 
   const handleCopyShortlink = async () => {
     try {
@@ -154,7 +158,8 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
             {/* RIGHT: map thumbnail — width:'45%' keeps it flex-relative, never rigid px */}
             <View testID="map-container" style={styles.mapContainer}>
               <Image
-                source={{ uri: `https://static-maps.yandex.ru/1.x/?ll=${item.long},${item.lat}&z=15&l=map&size=200,200` }}
+                testID="ledger-item-thumbnail"
+                source={{ uri: resolvedThumbnailUri }}
                 style={styles.thumbnail}
                 resizeMode="cover"
               />
@@ -186,6 +191,13 @@ export default function LedgerScreen() {
   const nodes = useNodeStore((s) => s.nodes);
   const insets = useSafeAreaInsets();
   const updateDescription = useNodeStore((s) => s.updateNodeDescription);
+  const hydrateRemoteMedia = useNodeStore((s) => s.hydrateRemoteMedia);
+
+  useEffect(() => {
+    if (nodes.length > 0 && hydrateRemoteMedia) {
+      hydrateRemoteMedia().catch(() => {});
+    }
+  }, [nodes.length, hydrateRemoteMedia]);
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
@@ -216,7 +228,11 @@ export default function LedgerScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await new Promise(resolve => setTimeout(resolve, 500));
+    if (hydrateRemoteMedia) {
+      await hydrateRemoteMedia().catch(() => {});
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setRefreshing(false);
   };

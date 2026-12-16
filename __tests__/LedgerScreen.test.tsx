@@ -24,6 +24,8 @@ const mockNodes = [
     status: 'awaiting_verification',
     syncStatus: 'synced',
     description: 'Broken sidewalk',
+    thumbnailUrl:
+      'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/ports/prod/node-002.jpg',
   },
   {
     id: 'node-003',
@@ -118,6 +120,18 @@ describe('LedgerScreen', () => {
   it('renders VERIFIER: ACTIVE subtitle', () => {
     const { getByText } = render(<LedgerScreen />);
     expect(getByText('VERIFIER: ACTIVE')).toBeTruthy();
+  });
+
+  it('renders transformed edge photo thumbnail when media is present and falls back to static map when absent', () => {
+    const { getByText, getByTestId } = render(<LedgerScreen />);
+
+    fireEvent.press(getByText('34.05224, -118.24368'));
+    expect(getByTestId('ledger-item-thumbnail').props.source.uri).toBe(
+      'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/ports/prod/node-002.jpg'
+    );
+
+    fireEvent.press(getByText('40.71278, -74.00597'));
+    expect(getByTestId('ledger-item-thumbnail').props.source.uri).toContain('static-maps.yandex.ru');
   });
 
   // ---------------------------------------------------------------------------
