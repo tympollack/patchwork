@@ -1,4 +1,9 @@
+import { Platform } from 'react-native';
 import { LinksClient, sanitizeUrl } from '@digitalcanopy/links';
+import { isValidCell, cellToBoundary, cellToLatLng } from 'h3-js';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { calculateDensityTier, getHexagonStyle } from '../utils/h3Spatial';
+import type { H3HexagonCell } from '../types/h3';
 
 const DEFAULT_PATCHWORK_ORIGIN = 'https://patchwork.sunshade.icu';
 
@@ -6,13 +11,42 @@ const shortlinkCache = new Map<string, string>();
 
 let sharedClient: LinksClient | null = null;
 
+export function isSupportedWebDeploymentHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().split(':')[0];
+  if (!normalized) return false;
+  return (
+    normalized === 'sunshade.icu' ||
+    normalized.endsWith('.sunshade.icu') ||
+    normalized === 'patchwork.pages.dev' ||
+    normalized.endsWith('.patchwork.pages.dev') ||
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1'
+  );
+}
+
+export function createWebProxyFetch(
+  getApiBase: () => string = () => useSettingsStore.getState().apiBase
+): typeof fetch {
+  return (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (rawUrl.endsWith('/api/v1/links') && (!init?.method || init.method.toUpperCase() === 'POST')) {
+      const apiBase = (getApiBase() || DEFAULT_PATCHWORK_ORIGIN).replace(/\/+$/, '');
+      return globalThis.fetch(`${apiBase}/api/links/shorten`, init);
+    }
+    return globalThis.fetch(input, init);
+  };
+}
+
 function getShortlinksClient(): LinksClient {
   if (!sharedClient) {
+    const explicitLinksUrl = process.env.EXPO_PUBLIC_LINKS_API_URL?.trim();
+    const useWebProxy = Platform.OS === 'web' && !explicitLinksUrl;
     sharedClient = new LinksClient({
-      baseUrl: process.env.EXPO_PUBLIC_LINKS_API_URL || 'https://links.sunshade.icu',
+      baseUrl: explicitLinksUrl || 'https://links.sunshade.icu',
       tenantId: 'patchwork',
       enableFallback: true,
       timeoutMs: 3500,
+      ...(useWebProxy ? { fetch: createWebProxyFetch() } : {}),
     });
   }
   return sharedClient;
@@ -24,14 +58,18 @@ export function resetShortlinkCacheForTesting(): void {
 }
 
 export function resolvePatchworkBaseOrigin(explicitOrigin?: string): string {
+  const windowOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    isSupportedWebDeploymentHostname(window.location.hostname)
+      ? window.location.origin
+      : undefined;
+
   const candidate =
     explicitOrigin?.trim() ||
     process.env.EXPO_PUBLIC_APP_URL?.trim() ||
-    (typeof window !== 'undefined' &&
-    window.location?.origin &&
-    window.location.hostname.endsWith('sunshade.icu')
-      ? window.location.origin
-      : DEFAULT_PATCHWORK_ORIGIN);
+    windowOrigin ||
+    DEFAULT_PATCHWORK_ORIGIN;
 
   return candidate.replace(/\/+$/, '');
 }
@@ -140,4 +178,21 @@ export function parsePatchworkDeepLink(search: string): PatchworkDeepLinkParams 
   const nodeId = params.get('node')?.trim() || undefined;
   const h3Index = params.get('h3')?.trim() || undefined;
   return { nodeId, h3Index };
+}
+
+export function buildStandaloneH3Cell(h3Index: string): H3HexagonCell | null {
+  if (!h3Index || !isValidCell(h3Index)) return null;
+  const boundary = cellToBoundary(h3Index) as Array<[number, number]>;
+  const center = cellToLatLng(h3Index) as [number, number];
+  return {
+    h3Index,
+    count: 0,
+    boundary,
+    center,
+    nodeIds: [],
+    statuses: {},
+    dominantStatus: 'pending',
+    densityTier: calculateDensityTier(0),
+    style: getHexagonStyle(0, 'pending'),
+  };
 }
