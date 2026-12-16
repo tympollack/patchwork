@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -167,12 +168,23 @@ describe('STORY-CF-PWA-PATCHWORK: R2 and Worker pipeline parity', () => {
     expect(captureScreen).toContain("imageType: 'jpg'");
   });
 
-  it('isolates the CDN-powered web map frame and pins Leaflet subresource integrity', () => {
+  it('isolates the web map frame and bundles pinned Leaflet assets locally for offline PWA precache', () => {
     const mapSource = read('src/components/OSMMap.web.tsx');
     expect(mapSource).toContain('sandbox="allow-scripts"');
-    expect(mapSource).toContain('integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"');
-    expect(mapSource).toContain('integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"');
-    expect(mapSource).toContain('crossorigin="anonymous"');
+    expect(mapSource).toContain('/vendor/leaflet/leaflet.css');
+    expect(mapSource).toContain('/vendor/leaflet/leaflet.js');
+    expect(mapSource).not.toContain('unpkg.com');
+
+    const jsHash = crypto
+      .createHash('sha384')
+      .update(fs.readFileSync(path.join(root, 'public/vendor/leaflet/leaflet.js')))
+      .digest('base64');
+    const cssHash = crypto
+      .createHash('sha384')
+      .update(fs.readFileSync(path.join(root, 'public/vendor/leaflet/leaflet.css')))
+      .digest('base64');
+    expect(`sha384-${jsHash}`).toBe('sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH');
+    expect(`sha384-${cssHash}`).toBe('sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H');
   });
 
   it('uses verifier-scoped transactional IndexedDB rather than whole-database Loki snapshots on web', () => {

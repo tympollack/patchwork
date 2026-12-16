@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import {
   NavigationContainer,
   DefaultTheme,
@@ -12,6 +13,7 @@ import MapScreen from '../components/MapScreen';
 import CaptureScreen from '../components/CaptureScreen';
 import SettingsScreen from '../components/SettingsScreen';
 import AuthScreen from '../components/AuthScreen';
+import PublicCatalogScreen from '../components/PublicCatalogScreen';
 import { useAuthStore } from '../store/useAuthStore';
 import BottomTabBar from '../components/navigation/BottomTabBar';
 import { canopyTokens } from '../theme/tokens';
@@ -45,16 +47,28 @@ const documentTitle = {
 };
 
 export const patchworkLinking = {
-  prefixes: ['patchwork://', 'http://localhost:3000', 'https://patchwork.pages.dev'],
+  prefixes: [
+    'patchwork://',
+    'http://localhost:3000',
+    'https://patchwork.pages.dev',
+    'https://patchwork.sunshade.icu',
+    'https://patchwork-stag.sunshade.icu',
+  ],
   config: {
     screens: {
       Map: '',
       Ledger: 'ledger',
       Camera: 'camera',
       Settings: 'settings',
+      CatalogAds: 'catalog/ads',
     },
   },
 };
+
+export function isPublicCatalogPathname(pathname?: string | null): boolean {
+  if (!pathname) return false;
+  return /^\/catalog\/ads\/?$/i.test(pathname);
+}
 
 export default function RootNavigator() {
   const session = useAuthStore((s) => s.session);
@@ -63,6 +77,19 @@ export default function RootNavigator() {
   const telemetry = useOptionalTelemetry();
   const navigationRef = useNavigationContainerRef();
   const lastTrackedPathRef = useRef<string | null>(null);
+  const [showPublicCatalog, setShowPublicCatalog] = useState<boolean>(
+    () =>
+      Platform.OS === 'web' &&
+      typeof window !== 'undefined' &&
+      isPublicCatalogPathname(window.location?.pathname)
+  );
+
+  useEffect(() => {
+    if (showPublicCatalog && lastTrackedPathRef.current !== '/catalog/ads') {
+      lastTrackedPathRef.current = '/catalog/ads';
+      telemetry?.pageview('/catalog/ads');
+    }
+  }, [showPublicCatalog, telemetry]);
 
   const handleStateChange = (state: NavigationState | undefined) => {
     const nextPath = getActiveRoutePath(state);
@@ -81,6 +108,19 @@ export default function RootNavigator() {
       telemetry?.pageview('/auth');
     }
   };
+
+  if (showPublicCatalog) {
+    return (
+      <PublicCatalogScreen
+        onExitCatalog={() => {
+          setShowPublicCatalog(false);
+          if (Platform.OS === 'web' && typeof window !== 'undefined' && window.history?.replaceState) {
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
+    );
+  }
 
   if (initializing) {
     // Blank navy canvas while session restores — no flash of AuthScreen

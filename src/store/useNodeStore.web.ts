@@ -2,7 +2,22 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useAuthStore } from './useAuthStore';
 import { useSettingsStore } from './useSettingsStore';
-import { fetchRemoteNodeMedia, mergeRemoteNodeMedia, preserveExistingMedia } from '../utils/nodeMedia';
+import {
+  fetchOwnedRemoteNodes,
+  fetchRemoteNodeMedia,
+  mergeRemoteNodeMedia,
+  preserveExistingMedia,
+  type RemoteNodeMediaPayload,
+} from '../utils/nodeMedia';
+
+export interface UploadedCaptureInput {
+  id: string;
+  lat: number;
+  long: number;
+  imageKey?: string | null;
+  status?: string;
+  syncStatus?: string;
+}
 
 interface NodeData {
   id: string;
@@ -15,6 +30,7 @@ interface NodeData {
   imageKey?: string | null;
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
+  sha256Hash?: string | null;
 }
 
 interface StoredNode extends NodeData {
@@ -25,6 +41,7 @@ interface StoredNode extends NodeData {
 interface State {
   nodes: NodeData[];
   addQuickReport: (lat: number, long: number) => Promise<void>;
+  recordUploadedCapture: (input: UploadedCaptureInput) => Promise<void>;
   updateNodeDescription: (id: string, description: string) => Promise<void>;
   markSynced: (id: string) => Promise<void>;
   syncPendingReports: (apiBase?: string, authToken?: string) => Promise<number>;
@@ -39,6 +56,7 @@ const CHANNEL_NAME = 'patchwork-web-reports-changed';
 
 let databasePromise: Promise<IDBDatabase> | null = null;
 let broadcastChannel: BroadcastChannel | null | undefined;
+const activeSyncByOwner = new Map<string, Promise<number>>();
 
 export async function closeWebNodeDatabase(): Promise<void> {
   if (databasePromise) {
@@ -147,6 +165,7 @@ function toPublicNode(record: StoredNode): NodeData {
     imageKey: record.imageKey ?? null,
     imageUrl: record.imageUrl ?? null,
     thumbnailUrl: record.thumbnailUrl ?? null,
+    sha256Hash: record.sha256Hash ?? null,
   };
 }
 
@@ -181,6 +200,103 @@ async function updateOwnedNode(id: string, ownerId: string, update: (record: Sto
   });
   notifyNodesChanged(ownerId);
   return updated;
+}
+
+async function upsertRemoteNodesInDb(
+  ownerId: string,
+  ownedPayloads: RemoteNodeMediaPayload[],
+  updateOnlyPayloads: RemoteNodeMediaPayload[] = []
+): Promise<boolean> {
+  let mutated = false;
+  await withTransaction('readwrite', async (store) => {
+    const applyUpdate = (existing: StoredNode, remote: RemoteNodeMediaPayload): StoredNode => {
+      const nextStatus = remote.status ?? existing.status;
+      const nextSyncStatus =
+        existing.syncStatus === 'synced' ? 'synced' : (remote.sync_status ?? existing.syncStatus);
+      const nextImageKey = remote.image_key ?? existing.imageKey ?? null;
+      const nextImageUrl = remote.image_url ?? existing.imageUrl ?? null;
+      const nextThumbnailUrl = remote.thumbnail_url ?? existing.thumbnailUrl ?? null;
+      const nextSha256 = remote.sha256_hash ?? existing.sha256Hash ?? null;
+
+      return {
+        ...existing,
+        status: nextStatus,
+        syncStatus: nextSyncStatus,
+        imageKey: nextImageKey,
+        imageUrl: nextImageUrl,
+        thumbnailUrl: nextThumbnailUrl,
+        sha256Hash: nextSha256,
+      };
+    };
+
+    const seenIds = new Set<string>();
+
+    for (const remote of ownedPayloads) {
+      const id = remote.node_id || remote.id;
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const existing = await requestPromise(store.get(id) as IDBRequest<StoredNode | undefined>);
+      if (existing) {
+        if (existing.ownerId !== ownerId) continue;
+        const next = applyUpdate(existing, remote);
+        if (
+          next.status !== existing.status ||
+          next.syncStatus !== existing.syncStatus ||
+          next.imageKey !== existing.imageKey ||
+          next.imageUrl !== existing.imageUrl ||
+          next.thumbnailUrl !== existing.thumbnailUrl ||
+          next.sha256Hash !== existing.sha256Hash
+        ) {
+          await requestPromise(store.put(next));
+          mutated = true;
+        }
+      } else {
+        const record: StoredNode = {
+          id,
+          ownerId,
+          lat: typeof remote.latitude === 'number' ? remote.latitude : 0,
+          long: typeof remote.longitude === 'number' ? remote.longitude : 0,
+          timestamp: remote.created_at ? Date.parse(remote.created_at) || Date.now() : Date.now(),
+          status: remote.status ?? 'awaiting_verification',
+          syncStatus: 'synced',
+          description: null,
+          imageKey: remote.image_key ?? null,
+          imageUrl: remote.image_url ?? null,
+          thumbnailUrl: remote.thumbnail_url ?? null,
+          sha256Hash: remote.sha256_hash ?? null,
+        };
+        await requestPromise(store.put(record));
+        mutated = true;
+      }
+    }
+
+    for (const remote of updateOnlyPayloads) {
+      const id = remote.node_id || remote.id;
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const existing = await requestPromise(store.get(id) as IDBRequest<StoredNode | undefined>);
+      if (!existing || existing.ownerId !== ownerId) continue;
+      const next = applyUpdate(existing, remote);
+      if (
+        next.status !== existing.status ||
+        next.syncStatus !== existing.syncStatus ||
+        next.imageKey !== existing.imageKey ||
+        next.imageUrl !== existing.imageUrl ||
+        next.thumbnailUrl !== existing.thumbnailUrl ||
+        next.sha256Hash !== existing.sha256Hash
+      ) {
+        await requestPromise(store.put(next));
+        mutated = true;
+      }
+    }
+  });
+
+  if (mutated) {
+    notifyNodesChanged(ownerId);
+  }
+  return mutated;
 }
 
 function createNodeId(): string {
@@ -229,6 +345,28 @@ export const useNodeStore = create<State>((set, get) => ({
     }
   },
 
+  recordUploadedCapture: async (input) => {
+    const ownerId = requireOwnerId();
+    const record: StoredNode = {
+      id: input.id,
+      ownerId,
+      lat: input.lat,
+      long: input.long,
+      timestamp: Date.now(),
+      status: input.status ?? 'awaiting_verification',
+      syncStatus: input.syncStatus ?? 'synced',
+      description: null,
+      imageKey: input.imageKey ?? null,
+    };
+
+    await putNode(record);
+    if (isCurrentOwner(ownerId)) {
+      set((state) => ({
+        nodes: [toPublicNode(record), ...state.nodes.filter((n) => n.id !== record.id)],
+      }));
+    }
+  },
+
   updateNodeDescription: async (id, description) => {
     const ownerId = requireOwnerId();
     const updated = await updateOwnedNode(id, ownerId, (record) => ({ ...record, description }));
@@ -250,66 +388,106 @@ export const useNodeStore = create<State>((set, get) => ({
   },
 
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
+    let ownerId: string;
     try {
-      const ownerId = requireOwnerId();
-      const allNodes = await listNodesForOwner(ownerId);
-      const pending = allNodes.filter((node) => node.syncStatus === 'pending_sync');
-      if (pending.length === 0) return 0;
-
-      const base = (apiBase || useSettingsStore.getState().apiBase || '').trim();
-      if (!base) return 0;
-
-      const isSecure =
-        base.startsWith('https://') ||
-        (__DEV__ &&
-          (base.startsWith('http://localhost') ||
-            base.startsWith('http://127.0.0.1') ||
-            base.startsWith('http://10.0.2.2')));
-      if (!isSecure) {
-        console.warn('Plain HTTP backend rejected: HTTPS required to protect report coordinates');
-        return 0;
-      }
-
-      let synced = 0;
-      for (const node of pending) {
-        try {
-          const res = await fetch(`${base}/api/nodes`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-            },
-            body: JSON.stringify({
-              node_id: node.id,
-              latitude: node.lat,
-              longitude: node.long,
-              status: node.status,
-            }),
-          });
-          if (res.ok) {
-            await get().markSynced(node.id);
-            synced++;
-          }
-        } catch {
-          // Offline; remains pending_sync in IndexedDB.
-        }
-      }
-      return synced;
+      ownerId = requireOwnerId();
     } catch (error) {
       console.warn('syncPendingReports error:', error);
       return 0;
     }
+
+    const existingDrain = activeSyncByOwner.get(ownerId);
+    if (existingDrain) {
+      return existingDrain;
+    }
+
+    const runDrain = async (): Promise<number> => {
+      try {
+        const allNodes = await listNodesForOwner(ownerId);
+        const pending = allNodes.filter((node) => node.syncStatus === 'pending_sync');
+        if (pending.length === 0) return 0;
+
+        const base = (apiBase || useSettingsStore.getState().apiBase || '').trim().replace(/\/+$/, '');
+        if (!base) return 0;
+
+        const isSecure =
+          base.startsWith('https://') ||
+          (__DEV__ &&
+            (base.startsWith('http://localhost') ||
+              base.startsWith('http://127.0.0.1') ||
+              base.startsWith('http://10.0.2.2')));
+        if (!isSecure) {
+          console.warn('Plain HTTP backend rejected: HTTPS required to protect report coordinates');
+          return 0;
+        }
+
+        const token = authToken ?? useAuthStore.getState().session?.access_token ?? undefined;
+        let synced = 0;
+        for (const node of pending) {
+          try {
+            const res = await fetch(`${base}/api/nodes`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify({
+                node_id: node.id,
+                latitude: node.lat,
+                longitude: node.long,
+                status: node.status,
+              }),
+            });
+            if (res.ok) {
+              await get().markSynced(node.id);
+              synced++;
+            }
+          } catch {
+            // Offline; remains pending_sync in IndexedDB.
+          }
+        }
+        return synced;
+      } catch (error) {
+        console.warn('syncPendingReports error:', error);
+        return 0;
+      }
+    };
+
+    const drainPromise = runDrain().finally(() => {
+      if (activeSyncByOwner.get(ownerId) === drainPromise) {
+        activeSyncByOwner.delete(ownerId);
+      }
+    });
+
+    activeSyncByOwner.set(ownerId, drainPromise);
+    return drainPromise;
   },
 
   hydrateRemoteMedia: async (apiBase?: string) => {
     try {
-      const current = get().nodes;
-      if (!current.length) return;
+      const ownerId = useAuthStore.getState().user?.id;
+      const authToken = useAuthStore.getState().session?.access_token ?? null;
       const base = (apiBase || useSettingsStore.getState().apiBase || '').trim();
       if (!base) return;
-      const remoteNodes = await fetchRemoteNodeMedia(current, base);
-      if (!remoteNodes.length) return;
-      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteNodes) }));
+
+      const current = get().nodes;
+      const [bboxRemote, ownedRemote] = await Promise.all([
+        current.length ? fetchRemoteNodeMedia(current, base, globalThis.fetch, authToken) : Promise.resolve([]),
+        ownerId ? fetchOwnedRemoteNodes(base, globalThis.fetch, authToken) : Promise.resolve([]),
+      ]);
+
+      const remoteList = [...bboxRemote, ...ownedRemote];
+      if (ownerId && remoteList.length > 0) {
+        await upsertRemoteNodesInDb(ownerId, ownedRemote, bboxRemote);
+        if (isCurrentOwner(ownerId)) {
+          const refreshed = await listNodesForOwner(ownerId);
+          set({ nodes: mergeRemoteNodeMedia(refreshed, remoteList) });
+          return;
+        }
+      }
+
+      if (!remoteList.length) return;
+      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteList) }));
     } catch {
       // Offline or unavailable; keep local/map fallback
     }
@@ -337,9 +515,15 @@ export function useNodeSubscription() {
       return undefined;
     }
 
-    refreshNodes(userId, guardedSetNodes).catch((error) => {
-      console.warn('Unable to load PatchWork web reports:', error);
-    });
+    refreshNodes(userId, guardedSetNodes)
+      .then(() => {
+        if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          useNodeStore.getState().syncPendingReports().catch(() => {});
+        }
+      })
+      .catch((error) => {
+        console.warn('Unable to load PatchWork web reports:', error);
+      });
 
     const channel = getBroadcastChannel();
     const onMessage = (event: MessageEvent) => {
@@ -351,9 +535,21 @@ export function useNodeSubscription() {
     };
     channel?.addEventListener('message', onMessage);
 
+    const onOnline = () => {
+      if (!cancelled && isCurrentOwner(userId)) {
+        useNodeStore.getState().syncPendingReports().catch(() => {});
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', onOnline);
+    }
+
     return () => {
       cancelled = true;
       channel?.removeEventListener('message', onMessage);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline);
+      }
     };
   }, [setNodes, userId]);
 }

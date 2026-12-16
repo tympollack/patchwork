@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNodeStore, useNodeSubscription } from '../store/useNodeStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { seedDatabase } from '../utils/seedDatabase';
-import OSMMap from './OSMMap';
+import OSMMap, { type MapFocusTarget } from './OSMMap';
 import TrustPopupCard, { TrustNodeData } from './TrustPopupCard';
 import H3HexagonCard from './H3HexagonCard';
 import { aggregateNodesToH3Hexagons } from '../utils/h3Spatial';
@@ -36,9 +36,19 @@ export default function MapScreen() {
   const [selectedNode, setSelectedNode] = useState<TrustNodeData | null>(null);
   const [selectedHexIndex, setSelectedHexIndex] = useState<string | null>(null);
   const [standaloneHexagon, setStandaloneHexagon] = useState<H3HexagonCell | null>(null);
+  const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
+  const [isMapReady, setIsMapReady] = useState(false);
+  const [mapError, setMapError] = useState(false);
 
   // Compute H3 Resolution-10 Hexagonal aggregation
   const hexagons = useMemo(() => aggregateNodesToH3Hexagons(nodes, { resolution: 10 }), [nodes]);
+
+  // Include standalone deep-linked H3 cell in the map overlay when absent from local reports
+  const mapHexagons = useMemo(() => {
+    if (!standaloneHexagon) return hexagons;
+    if (hexagons.some((h) => h.h3Index === standaloneHexagon.h3Index)) return hexagons;
+    return [...hexagons, standaloneHexagon];
+  }, [hexagons, standaloneHexagon]);
 
   // Memoize marker representations from WatermelonDB nodes to prevent unnecessary map redraws
   const markers = useMemo(() => nodes.map((n: any) => ({ id: n.id, lat: n.lat, lng: n.long, status: n.status })), [nodes]);
@@ -66,6 +76,12 @@ export default function MapScreen() {
         setStandaloneHexagon(hexagons.some((h) => h.h3Index === h3Index) ? null : targetHex);
         setSelectedHexIndex(targetHex.h3Index);
         setSelectedNode(null);
+        setFocusTarget({
+          lat: targetHex.center[0],
+          lng: targetHex.center[1],
+          zoom: 15,
+          key: `h3:${targetHex.h3Index}`,
+        });
       } else {
         setToastMsg('INVALID H3 CELL LINK');
         setShowConfirm(true);
@@ -80,6 +96,12 @@ export default function MapScreen() {
       if (targetNode) {
         setSelectedNode(dbNodeToTrustData(targetNode));
         setSelectedHexIndex(null);
+        setFocusTarget({
+          lat: targetNode.lat,
+          lng: targetNode.long,
+          zoom: 16,
+          key: `node:${targetNode.id}`,
+        });
         deepLinkAppliedRef.current = true;
         return;
       }
@@ -109,6 +131,12 @@ export default function MapScreen() {
               })
             );
             setSelectedHexIndex(null);
+            setFocusTarget({
+              lat: data.latitude,
+              lng: data.longitude,
+              zoom: 16,
+              key: `node:${data.node_id}`,
+            });
             return;
           }
         } catch {
@@ -132,10 +160,24 @@ export default function MapScreen() {
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
 
-  const mapCenterRef = useRef<{ lat: number; lng: number }>({
-    lat: userLocation?.lat || mapDefaultLat,
-    lng: userLocation?.lng || mapDefaultLng,
-  });
+  const mapCenterRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  const handleMapReady = (coords: { lat: number; lng: number }) => {
+    setMapError(false);
+    setIsMapReady(true);
+    mapCenterRef.current = coords;
+    if (modeRef.current === 'manual') {
+      setManualCoord({ lat: coords.lat, long: coords.lng });
+    }
+  };
+
+  const handleMapError = () => {
+    setIsMapReady(false);
+    setMapError(true);
+    setMode('idle');
+    setManualCoord(null);
+    mapCenterRef.current = null;
+  };
 
   const handleCenterChange = (coords: { lat: number; lng: number }) => {
     mapCenterRef.current = coords;
@@ -208,7 +250,7 @@ export default function MapScreen() {
   };
 
   const handleHexagonPress = (h3Index: string) => {
-    const hex = hexagons.find((h) => h.h3Index === h3Index);
+    const hex = mapHexagons.find((h) => h.h3Index === h3Index);
     if (!hex) return;
     haptic(Haptics.ImpactFeedbackStyle.Light);
     setSelectedHexIndex(h3Index);
@@ -216,13 +258,14 @@ export default function MapScreen() {
   };
 
   const confirmManual = async () => {
-    const target = manualCoord || {
-      lat: mapCenterRef.current.lat,
-      long: mapCenterRef.current.lng,
-    };
-    if (!target) return;
+    if (!isMapReady || mapError || !manualCoord) {
+      setToastMsg('MAP UNAVAILABLE — CANNOT DROP PIN');
+      setShowConfirm(true);
+      setTimeout(() => setShowConfirm(false), 2500);
+      return;
+    }
     haptic(Haptics.ImpactFeedbackStyle.Heavy);
-    await addQuick(target.lat, target.long);
+    await addQuick(manualCoord.lat, manualCoord.long);
     haptic(Haptics.ImpactFeedbackStyle.Light);
     setToastMsg('PIN CONFIRMED');
     setShowConfirm(true);
@@ -237,12 +280,15 @@ export default function MapScreen() {
         initialLat={userLocation?.lat || mapDefaultLat}
         initialLng={userLocation?.lng || mapDefaultLng}
         markers={markers}
-        hexagons={hexagons}
+        hexagons={mapHexagons}
         h3MaskEnabled={h3PrivacyMask}
         userLocation={userLocation}
+        focusTarget={focusTarget}
         onMarkerPress={handleMarkerPress}
         onHexagonPress={handleHexagonPress}
         onCenterChange={handleCenterChange}
+        onMapReady={handleMapReady}
+        onMapError={handleMapError}
       />
 
       {/* Privacy Mask Toggle Pill (Top-Right) */}
@@ -315,9 +361,11 @@ export default function MapScreen() {
               style={styles.actionButton}
             />
             <HudButton
-              label="MANUAL PIN"
+              label={mapError ? 'MAP OFFLINE' : isMapReady ? 'MANUAL PIN' : 'MAP LOADING...'}
               tone="secondary"
+              disabled={!isMapReady || mapError || !mapCenterRef.current}
               onPress={() => {
+                if (!isMapReady || mapError || !mapCenterRef.current) return;
                 setMode('manual');
                 setManualCoord({
                   lat: mapCenterRef.current.lat,
@@ -335,6 +383,7 @@ export default function MapScreen() {
             <HudButton
               label="CONFIRM PIN"
               tone="primary"
+              disabled={!isMapReady || mapError || !manualCoord}
               onPress={confirmManual}
               style={styles.actionButton}
             />
@@ -360,16 +409,16 @@ function charSum(str: string): number {
   return str.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
 }
 
-function dbNodeToTrustData(raw: any): TrustNodeData {
+export function dbNodeToTrustData(raw: any): TrustNodeData {
   const sum = charSum(raw.id);
   const type = NODE_TYPES[sum % NODE_TYPES.length];
 
-  const seed = `${raw.id}:${raw.lat.toFixed(8)}:${raw.long.toFixed(8)}`;
-  let hash = '';
-  for (let i = 0; i < seed.length; i++) {
-    hash += seed.charCodeAt(i).toString(16).padStart(2, '0');
-  }
-  const verification_hash = hash.slice(0, 64).padEnd(64, '0');
+  const storedHash =
+    typeof raw.sha256_hash === 'string' && raw.sha256_hash.trim().length > 0
+      ? raw.sha256_hash.trim()
+      : typeof raw.sha256Hash === 'string' && raw.sha256Hash.trim().length > 0
+        ? raw.sha256Hash.trim()
+        : null;
 
   const base = sum % 20;
   let trust_score: number;
@@ -384,7 +433,7 @@ function dbNodeToTrustData(raw: any): TrustNodeData {
     id: raw.id,
     type,
     coordinates: { lat: raw.lat, lng: raw.long },
-    verification_hash,
+    verification_hash: storedHash,
     trust_score,
     discovered_by: `user_${(sum % 999).toString().padStart(3, '0')}`,
     timestamp: new Date(raw.timestamp).toISOString(),

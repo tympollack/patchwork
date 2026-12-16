@@ -300,7 +300,7 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
               node_id: 'node-box-1',
               latitude: 40.7128,
               longitude: -74.006,
-              status: 'awaiting_verification',
+              status: 'verified',
               sync_status: 'synced',
               image_key: 'ports/prod/box-1.jpg',
               h3_index: '8a2a1072b59ffff',
@@ -338,16 +338,24 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
   });
 
   it('POST /api/nodes successfully persists report and returns 201', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/rest/v1/nodes')) {
+    const fetchMock = vi.fn().mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/rest/v1/nodes') && opts?.method === 'POST') {
         return Promise.resolve({
           ok: true,
           status: 201,
           json: async () => [{ node_id: 'mobile-report-101' }],
         });
       }
+      if (url.includes('/rest/v1/nodes')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [],
+        });
+      }
       return Promise.resolve({ ok: true, status: 200 });
-    }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     const req = new Request('https://worker.test/api/nodes', {
       method: 'POST',
@@ -366,6 +374,44 @@ describe('Worker HTTP Fetch Handler (worker.fetch)', () => {
     const body = (await res.json()) as any;
     expect(body.success).toBe(true);
     expect(body.node_id).toBe('mobile-report-101');
+    const postCall = fetchMock.mock.calls.find((c) => c[1]?.method === 'POST');
+    expect(JSON.parse(postCall![1].body).sync_status).toBe('synced');
+    expect(postCall![1].headers.Prefer).toBe('resolution=ignore-duplicates');
+  });
+
+  it('POST /api/nodes rejects attempts to overwrite a report owned by another verifier', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'attacker-user' }),
+        });
+      }
+      if (url.includes('/rest/v1/nodes')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: 'victim-node-1', user_id: 'victim-user', status: 'awaiting_verification' }],
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200 });
+    }));
+
+    const req = new Request('https://worker.test/api/nodes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer attacker-jwt',
+      },
+      body: JSON.stringify({
+        node_id: 'victim-node-1',
+        latitude: 39.0501,
+        longitude: -84.1915,
+      }),
+    });
+    const res = await worker.fetch(req, makeEnv() as any);
+    expect(res.status).toBe(403);
   });
 
   it('POST /api/storage/request-upload returns 200 with legacy response shape and Warning header', async () => {
@@ -775,26 +821,38 @@ describe('Worker Scheduled Handler (worker.scheduled)', () => {
 // ---------------------------------------------------------------------------
 // 4. Edge Image Transformations (PTW-10)
 // ---------------------------------------------------------------------------
-describe('GET /api/nodes Edge Image Transformations (PTW-10)', () => {
-  it('returns Cloudflare /cdn-cgi/image/ URLs when R2_PUBLIC_BASE_URL is configured', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => [
-        {
-          node_id: 'node-img-1',
-          latitude: 39.05,
-          longitude: -84.19,
-          status: 'awaiting_verification',
-          sync_status: 'synced',
-          image_key: 'ports/prod/node-img-1.jpg',
-          h3_index: '8a2a1072b59ffff',
-          created_at: '2026-12-15T00:00:00.000Z',
-        },
-      ],
+describe('GET /api/nodes Edge Image Transformations & Media Gating (PTW-10 / SEC)', () => {
+  it('returns Cloudflare /cdn-cgi/image/ URLs for authenticated owner awaiting_verification nodes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'usr-123' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            node_id: 'node-img-1',
+            user_id: 'usr-123',
+            latitude: 39.05,
+            longitude: -84.19,
+            status: 'awaiting_verification',
+            sync_status: 'synced',
+            image_key: 'ports/prod/node-img-1.jpg',
+            h3_index: '8a2a1072b59ffff',
+            created_at: '2026-12-15T00:00:00.000Z',
+          },
+        ],
+      });
     }));
 
-    const req = new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83');
+    const req = new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83', {
+      headers: { Authorization: 'Bearer valid-jwt-token' },
+    });
     const env = makeEnv({
       R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu/',
       IMAGE_TRANSFORM_ENABLED: 'true',
@@ -810,6 +868,120 @@ describe('GET /api/nodes Edge Image Transformations (PTW-10)', () => {
     expect(body.nodes[0].image_url).toBe(
       'https://ports.patchwork.sunshade.icu/cdn-cgi/image/width=1280,quality=85,format=auto,fit=scale-down/ports/prod/node-img-1.jpg'
     );
+  });
+
+  it('withholds unverified photos from unauthenticated public GET /api/nodes callers', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          node_id: 'node-unverified',
+          user_id: 'usr-999',
+          latitude: 39.05,
+          longitude: -84.19,
+          status: 'awaiting_verification',
+          sync_status: 'synced',
+          image_key: 'ports/prod/node-unverified.jpg',
+          h3_index: '8a2a1072b59ffff',
+          created_at: '2026-12-15T00:00:00.000Z',
+        },
+        {
+          node_id: 'node-verified',
+          user_id: 'usr-999',
+          latitude: 39.05,
+          longitude: -84.19,
+          status: 'verified',
+          sync_status: 'synced',
+          image_key: 'ports/prod/node-verified.jpg',
+          h3_index: '8a2a1072b59ffff',
+          created_at: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const req = new Request('https://worker.test/api/nodes?min_lat=38&min_lng=-85&max_lat=40&max_lng=-83');
+    const env = makeEnv({
+      R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu',
+      IMAGE_TRANSFORM_ENABLED: 'true',
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toContain('status=eq.verified');
+    const body = (await res.json()) as any;
+    expect(body.nodes.map((n: any) => n.id)).toEqual(['node-verified']);
+    expect(body.nodes[0].image_url).toContain('node-verified.jpg');
+  });
+
+  it('supports authenticated GET /api/nodes?mine=true and GET /api/catalog/ads', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'usr-123' }) });
+      }
+      if (url.includes('status=eq.verified')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              node_id: 'cat-1',
+              latitude: 39.05,
+              longitude: -84.19,
+              status: 'verified',
+              image_key: 'ports/prod/cat-1.jpg',
+              h3_index: '8828308281fffff',
+              metadata: { inside_school_buffer: true, community_stance: 'Decree Served' },
+              created_at: '2026-12-15T00:00:00.000Z',
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            node_id: 'mine-1',
+            user_id: 'usr-123',
+            latitude: 39.05,
+            longitude: -84.19,
+            status: 'awaiting_verification',
+            sync_status: 'synced',
+            image_key: 'ports/prod/mine-1.jpg',
+            h3_index: '8a2a1072b59ffff',
+            sha256_hash: 'abc123',
+            created_at: '2026-12-15T00:00:00.000Z',
+          },
+        ],
+      });
+    }));
+
+    const unauthMine = await worker.fetch(new Request('https://worker.test/api/nodes?mine=true'), makeEnv() as any);
+    expect(unauthMine.status).toBe(401);
+
+    const authMine = await worker.fetch(
+      new Request('https://worker.test/api/nodes?mine=true', {
+        headers: { Authorization: 'Bearer valid-jwt-token' },
+      }),
+      makeEnv({ R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu' }) as any
+    );
+    expect(authMine.status).toBe(200);
+    const mineBody = (await authMine.json()) as any;
+    expect(mineBody.nodes).toHaveLength(1);
+    expect(mineBody.nodes[0].id).toBe('mine-1');
+    expect(mineBody.nodes[0].thumbnail_url).toContain('mine-1.jpg');
+
+    const catalogRes = await worker.fetch(
+      new Request('https://worker.test/api/catalog/ads?buffer_only=true'),
+      makeEnv({ R2_PUBLIC_BASE_URL: 'https://ports.patchwork.sunshade.icu' }) as any
+    );
+    expect(catalogRes.status).toBe(200);
+    const catalogBody = (await catalogRes.json()) as any;
+    expect(catalogBody.items).toHaveLength(1);
+    expect(catalogBody.items[0].id).toBe('cat-1');
+    expect(catalogBody.metrics.schoolBufferBreaches).toBe(1);
   });
 
   it('falls back to raw public R2 URL when IMAGE_TRANSFORM_ENABLED is false and null when base URL is unset', async () => {
@@ -844,6 +1016,9 @@ describe('GET /api/nodes Edge Image Transformations (PTW-10)', () => {
     const unsetBody = (await unsetRes.json()) as any;
     expect(unsetBody.nodes[0].thumbnail_url).toBeNull();
     expect(unsetBody.nodes[0].image_url).toBeNull();
+  });
+});
+
 describe('POST /api/links/shorten proxy (TASK-LNK-DOGFOOD-PATCHWORK)', () => {
   it('forwards valid destination URLs to Links API and rejects invalid destinations', async () => {
     const env = makeEnv();
