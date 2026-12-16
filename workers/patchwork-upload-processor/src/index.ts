@@ -25,6 +25,12 @@
 import { latLngToCell } from 'h3-js';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  buildHealthPayload,
+  extractDigitalCanopyDependencies,
+  type DeploymentEnvironment,
+} from '@digitalcanopy/health';
+import workerPackageJson from '../package.json';
 
 // ---------------------------------------------------------------------------
 // Environment & Bindings (wrangler.toml + wrangler secret put)
@@ -56,6 +62,12 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   /** Whether hardware attestation is strictly enforced ("true" or undefined/false) */
   REQUIRE_HARDWARE_ATTESTATION?: string;
+  /** Deployment environment name from wrangler.toml [vars] */
+  ENVIRONMENT?: string;
+  /** Optional CI build metadata overrides */
+  GIT_COMMIT_SHA?: string;
+  GIT_BRANCH?: string;
+  BUILD_TIME?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,12 +314,55 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    // Health check
-    if (url.pathname === '/health' || url.pathname === '/') {
-      return Response.json(
-        { status: 'ok', timestamp: new Date().toISOString() },
-        { headers: corsHeaders }
+    // Health check (canonical @digitalcanopy/health on /health and /api/health)
+    if (url.pathname === '/health' || url.pathname === '/api/health' || url.pathname === '/') {
+      const normalizedEnv: DeploymentEnvironment =
+        env.ENVIRONMENT === 'production'
+          ? 'production'
+          : env.ENVIRONMENT === 'preview'
+            ? 'preview'
+            : env.ENVIRONMENT === 'development'
+              ? 'development'
+              : 'staging';
+
+      const healthEnv: Record<string, string | undefined> = {
+        SUPABASE_URL: env.SUPABASE_URL,
+        SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY,
+        APP_ENV: normalizedEnv,
+        GIT_COMMIT_SHA: env.GIT_COMMIT_SHA,
+        GIT_BRANCH: env.GIT_BRANCH,
+        BUILD_TIME: env.BUILD_TIME,
+        INTERNAL_HEALTH_TOKEN: env.CRON_SECRET,
+      };
+
+      const payload = await buildHealthPayload(
+        {
+          appId: 'patchwork-upload-processor',
+          displayName: 'PatchWork Upload Processor Worker',
+          version: workerPackageJson.version,
+          env: healthEnv,
+          includeSystemMetrics: false,
+          supabase: env.SUPABASE_URL
+            ? { url: env.SUPABASE_URL, anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY }
+            : false,
+        },
+        { request }
       );
+
+      if (Object.keys(payload.dependencies?.digitalCanopy ?? {}).length === 0) {
+        payload.dependencies = extractDigitalCanopyDependencies(
+          workerPackageJson as unknown as Record<string, unknown>
+        );
+      }
+
+      const httpStatus = payload.status === 'unhealthy' ? 503 : 200;
+      return Response.json(payload, {
+        status: httpStatus,
+        headers: {
+          ...corsHeaders,
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      });
     }
 
     // /api/nodes — Bounding box query (GET) and offline report synchronization (POST)
