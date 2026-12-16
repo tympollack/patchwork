@@ -63,7 +63,7 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function obtainSmokeJwt({ supabaseUrl, anonKey, serviceKey }) {
+async function obtainSmokeJwt({ supabaseUrl, anonKey, serviceKey, onTempUserCreated }) {
   if (process.env.SMOKE_TEST_JWT?.trim()) {
     return { jwt: process.env.SMOKE_TEST_JWT.trim(), tempUserId: null };
   }
@@ -120,6 +120,9 @@ async function obtainSmokeJwt({ supabaseUrl, anonKey, serviceKey }) {
   }
   const createdUser = await createRes.json();
   const tempUserId = createdUser.id;
+  if (tempUserId && typeof onTempUserCreated === 'function') {
+    onTempUserCreated(tempUserId);
+  }
 
   const signInRes = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
     method: 'POST',
@@ -152,66 +155,106 @@ async function cleanupArtifacts({
   stagingBucket,
   prodBucket,
 }) {
-  if (uploadId && supabaseUrl && serviceKey) {
-    try {
-      await fetch(`${supabaseUrl}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}`, {
-        method: 'DELETE',
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-          'Accept-Profile': 'patchwork',
-          'Content-Profile': 'patchwork',
+  const errors = [];
+
+  if (uploadId) {
+    if (!supabaseUrl || !serviceKey) {
+      errors.push(`Cannot delete smoke node ${uploadId}: missing SUPABASE_URL or SUPABASE_SERVICE_KEY`);
+    } else {
+      try {
+        const res = await fetch(`${supabaseUrl}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}`, {
+          method: 'DELETE',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Accept-Profile': 'patchwork',
+            'Content-Profile': 'patchwork',
+          },
+        });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => '');
+          errors.push(`Failed to delete smoke node ${uploadId}: HTTP ${res.status} — ${txt.slice(0, 120)}`);
+        }
+      } catch (err) {
+        errors.push(`Failed to delete smoke node ${uploadId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (!r2AccountId || !r2AccessKeyId || !r2SecretAccessKey) {
+      errors.push(`Cannot delete R2 objects for ${uploadId}: missing R2 credentials`);
+    } else {
+      const r2 = new S3Client({
+        region: 'auto',
+        endpoint: `https://${r2AccountId}.r2.cloudflarestorage.com`,
+        credentials: {
+          accessKeyId: r2AccessKeyId,
+          secretAccessKey: r2SecretAccessKey,
         },
       });
-    } catch (err) {
-      console.warn(`[CLEANUP] Failed to delete smoke node ${uploadId}:`, err.message);
-    }
-  }
-
-  if (uploadId && r2AccountId && r2AccessKeyId && r2SecretAccessKey) {
-    const r2 = new S3Client({
-      region: 'auto',
-      endpoint: `https://${r2AccountId}.r2.cloudflarestorage.com`,
-      credentials: {
-        accessKeyId: r2AccessKeyId,
-        secretAccessKey: r2SecretAccessKey,
-      },
-    });
-    for (const [bucket, key] of [
-      [stagingBucket, `ports/${uploadId}.jpg`],
-      [prodBucket, `ports/prod/${uploadId}.jpg`],
-    ]) {
-      try {
-        await r2.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
-      } catch {
-        // ignore if already deleted by queue consumer
+      for (const [bucket, key, allowNotFound] of [
+        [stagingBucket, `ports/${uploadId}.jpg`, true],
+        [prodBucket, `ports/prod/${uploadId}.jpg`, false],
+      ]) {
+        try {
+          await r2.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+        } catch (err) {
+          const status = err?.$metadata?.httpStatusCode;
+          const isNotFound = err?.name === 'NoSuchKey' || status === 404;
+          if (!(allowNotFound && isNotFound)) {
+            errors.push(
+              `Failed to delete R2 object ${bucket}/${key}: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
       }
     }
   }
 
-  if (tempUserId && supabaseUrl && serviceKey) {
-    try {
-      await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(tempUserId)}`, {
-        method: 'DELETE',
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-        },
-      });
-    } catch (err) {
-      console.warn(`[CLEANUP] Failed to delete temporary auth user ${tempUserId}:`, err.message);
+  if (tempUserId) {
+    if (!supabaseUrl || !serviceKey) {
+      errors.push(`Cannot delete temporary auth user ${tempUserId}: missing SUPABASE_URL or SUPABASE_SERVICE_KEY`);
+    } else {
+      try {
+        const res = await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(tempUserId)}`, {
+          method: 'DELETE',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+          },
+        });
+        if (!res.ok && res.status !== 404) {
+          const txt = await res.text().catch(() => '');
+          errors.push(`Failed to delete temporary auth user ${tempUserId}: HTTP ${res.status} — ${txt.slice(0, 120)}`);
+        }
+      } catch (err) {
+        errors.push(
+          `Failed to delete temporary auth user ${tempUserId}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
     }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Cleanup incomplete:\n  - ${errors.join('\n  - ')}`);
+  }
+}
+
+function validateCleanupCredentials({ supabaseUrl, serviceKey, r2AccountId, r2AccessKeyId, r2SecretAccessKey }) {
+  const missing = [];
+  if (!supabaseUrl) missing.push('SUPABASE_URL');
+  if (!serviceKey) missing.push('SUPABASE_SERVICE_KEY');
+  if (!r2AccountId) missing.push('R2_ACCOUNT_ID');
+  if (!r2AccessKeyId) missing.push('R2_ACCESS_KEY_ID');
+  if (!r2SecretAccessKey) missing.push('R2_SECRET_ACCESS_KEY');
+  if (missing.length > 0) {
+    throw new Error(`Missing required cleanup credentials in .env: ${missing.join(', ')}`);
   }
 }
 
 async function main() {
   loadEnv();
 
-  const workerUrl = (
-    process.env.PATCHWORK_STAGING_WORKER_URL ||
-    process.env.EXPO_PUBLIC_WORKER_URL ||
-    DEFAULT_STAGING_WORKER_URL
-  ).replace(/\/+$/, '');
+  const workerUrl = (process.env.PATCHWORK_STAGING_WORKER_URL || DEFAULT_STAGING_WORKER_URL).replace(/\/+$/, '');
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
   const anonKey = process.env.SUPABASE_ANON_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
   const serviceKey = process.env.SUPABASE_SERVICE_KEY || '';
@@ -226,8 +269,18 @@ async function main() {
   console.log(`  Worker: ${workerUrl}`);
   console.log('================================================================\n');
 
+  validateCleanupCredentials({
+    supabaseUrl,
+    serviceKey,
+    r2AccountId,
+    r2AccessKeyId,
+    r2SecretAccessKey,
+  });
+
   let tempUserId = null;
   let uploadId = null;
+  let testError = null;
+  let cleanupError = null;
 
   try {
     // 1. Health probe
@@ -241,8 +294,14 @@ async function main() {
 
     // 2. Authenticate
     console.log('2/5 Obtaining staging Supabase JWT...');
-    const auth = await obtainSmokeJwt({ supabaseUrl, anonKey, serviceKey });
-    tempUserId = auth.tempUserId;
+    const auth = await obtainSmokeJwt({
+      supabaseUrl,
+      anonKey,
+      serviceKey,
+      onTempUserCreated: (id) => {
+        tempUserId = id;
+      },
+    });
     console.log('  ✓ Staging JWT acquired');
 
     // 3. Request presigned upload URL
@@ -328,20 +387,30 @@ async function main() {
     console.log(
       `  ✓ Node promoted in ${attempts} poll(s): status=${promotedNode.status}, h3_index=${promotedNode.h3_index}, image_key=${promotedNode.image_key}`
     );
-    console.log('\n🎉 STAGING E2E IMAGE PIPELINE SMOKE TEST PASSED\n');
+  } catch (err) {
+    testError = err;
   } finally {
-    await cleanupArtifacts({
-      supabaseUrl,
-      serviceKey,
-      tempUserId,
-      uploadId,
-      r2AccountId,
-      r2AccessKeyId,
-      r2SecretAccessKey,
-      stagingBucket,
-      prodBucket,
-    });
+    try {
+      await cleanupArtifacts({
+        supabaseUrl,
+        serviceKey,
+        tempUserId,
+        uploadId,
+        r2AccountId,
+        r2AccessKeyId,
+        r2SecretAccessKey,
+        stagingBucket,
+        prodBucket,
+      });
+      console.log('  ✓ Synthetic smoke-test node, R2 objects, and auth user cleaned up');
+    } catch (err) {
+      cleanupError = err;
+    }
   }
+
+  if (testError) throw testError;
+  if (cleanupError) throw cleanupError;
+  console.log('\n🎉 STAGING E2E IMAGE PIPELINE SMOKE TEST PASSED\n');
 }
 
 main().catch((err) => {
