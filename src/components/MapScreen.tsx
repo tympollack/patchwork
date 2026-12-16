@@ -1,4 +1,4 @@
-import { StyleSheet, View, TouchableOpacity, Text } from 'react-native';
+import { Platform, StyleSheet, View, Text } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Location from 'expo-location';
 import * as Haptics from 'expo-haptics';
@@ -6,11 +6,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNodeStore, useNodeSubscription } from '../store/useNodeStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { seedDatabase } from '../utils/seedDatabase';
-import OSMMap from './OSMMap';
+import OSMMap, { type MapFocusTarget } from './OSMMap';
 import TrustPopupCard, { TrustNodeData } from './TrustPopupCard';
 import H3HexagonCard from './H3HexagonCard';
 import { aggregateNodesToH3Hexagons } from '../utils/h3Spatial';
 import { H3HexagonCell } from '../types/h3';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import StatusPill from './ui/StatusPill';
+import { buildStandaloneH3Cell, parsePatchworkDeepLink } from '../services/shortlinks';
+import { supabase } from '../lib/supabase';
 
 
 export default function MapScreen() {
@@ -30,23 +35,149 @@ export default function MapScreen() {
   const [toastMsg, setToastMsg] = useState('');
   const [selectedNode, setSelectedNode] = useState<TrustNodeData | null>(null);
   const [selectedHexIndex, setSelectedHexIndex] = useState<string | null>(null);
+  const [standaloneHexagon, setStandaloneHexagon] = useState<H3HexagonCell | null>(null);
+  const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
+  const [isMapReady, setIsMapReady] = useState(false);
+  const [mapError, setMapError] = useState(false);
 
   // Compute H3 Resolution-10 Hexagonal aggregation
   const hexagons = useMemo(() => aggregateNodesToH3Hexagons(nodes, { resolution: 10 }), [nodes]);
 
+  // Include standalone deep-linked H3 cell in the map overlay when absent from local reports
+  const mapHexagons = useMemo(() => {
+    if (!standaloneHexagon) return hexagons;
+    if (hexagons.some((h) => h.h3Index === standaloneHexagon.h3Index)) return hexagons;
+    return [...hexagons, standaloneHexagon];
+  }, [hexagons, standaloneHexagon]);
+
   // Memoize marker representations from WatermelonDB nodes to prevent unnecessary map redraws
   const markers = useMemo(() => nodes.map((n: any) => ({ id: n.id, lat: n.lat, lng: n.long, status: n.status })), [nodes]);
 
-  // Derive active selected hexagon from current aggregate; updates dynamically if nodes change
-  const selectedHexagon = useMemo(() => (selectedHexIndex ? hexagons.find((h) => h.h3Index === selectedHexIndex) || null : null), [hexagons, selectedHexIndex]);
+  // Derive active selected hexagon from current aggregate or standalone deep-linked H3 cell
+  const selectedHexagon = useMemo(() => {
+    if (!selectedHexIndex) return null;
+    return hexagons.find((h) => h.h3Index === selectedHexIndex) || (standaloneHexagon?.h3Index === selectedHexIndex ? standaloneHexagon : null);
+  }, [hexagons, selectedHexIndex, standaloneHexagon]);
+  const deepLinkAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const { nodeId, h3Index } = parsePatchworkDeepLink(window.location.search);
+    if (!nodeId && !h3Index) {
+      deepLinkAppliedRef.current = true;
+      return;
+    }
+
+    if (h3Index) {
+      const targetHex = hexagons.find((h) => h.h3Index === h3Index) || buildStandaloneH3Cell(h3Index);
+      if (targetHex) {
+        setStandaloneHexagon(hexagons.some((h) => h.h3Index === h3Index) ? null : targetHex);
+        setSelectedHexIndex(targetHex.h3Index);
+        setSelectedNode(null);
+        setFocusTarget({
+          lat: targetHex.center[0],
+          lng: targetHex.center[1],
+          zoom: 15,
+          key: `h3:${targetHex.h3Index}`,
+        });
+      } else {
+        setToastMsg('INVALID H3 CELL LINK');
+        setShowConfirm(true);
+        setTimeout(() => setShowConfirm(false), 3000);
+      }
+      deepLinkAppliedRef.current = true;
+      return;
+    }
+
+    if (nodeId) {
+      const targetNode = nodes.find((n: any) => n.id === nodeId);
+      if (targetNode) {
+        setSelectedNode(dbNodeToTrustData(targetNode));
+        setSelectedHexIndex(null);
+        setFocusTarget({
+          lat: targetNode.lat,
+          lng: targetNode.long,
+          zoom: 16,
+          key: `node:${targetNode.id}`,
+        });
+        deepLinkAppliedRef.current = true;
+        return;
+      }
+
+      let cancelled = false;
+      const timer = setTimeout(async () => {
+        if (cancelled || deepLinkAppliedRef.current) return;
+        deepLinkAppliedRef.current = true;
+        try {
+          const { data, error } = await supabase
+            .schema('patchwork')
+            .from('nodes')
+            .select('node_id,latitude,longitude,status,created_at,sha256_hash')
+            .eq('node_id', nodeId)
+            .maybeSingle();
+
+          if (cancelled) return;
+          if (!error && data) {
+            setSelectedNode(
+              dbNodeToTrustData({
+                id: data.node_id,
+                lat: data.latitude,
+                long: data.longitude,
+                status: data.status,
+                timestamp: data.created_at,
+                sha256_hash: data.sha256_hash,
+              })
+            );
+            setSelectedHexIndex(null);
+            setFocusTarget({
+              lat: data.latitude,
+              lng: data.longitude,
+              zoom: 16,
+              key: `node:${data.node_id}`,
+            });
+            return;
+          }
+        } catch {
+          // Fall through to explicit unavailable toast
+        }
+
+        if (!cancelled) {
+          setToastMsg('REPORT UNAVAILABLE OR LOCAL-ONLY');
+          setShowConfirm(true);
+          setTimeout(() => setShowConfirm(false), 3000);
+        }
+      }, 250);
+
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+  }, [nodes, hexagons]);
   // Keep a ref to current mode so event callbacks don't capture stale closures
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
 
-  const mapCenterRef = useRef<{ lat: number; lng: number }>({
-    lat: userLocation?.lat || mapDefaultLat,
-    lng: userLocation?.lng || mapDefaultLng,
-  });
+  const mapCenterRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  const handleMapReady = (coords: { lat: number; lng: number }) => {
+    setMapError(false);
+    setIsMapReady(true);
+    mapCenterRef.current = coords;
+    if (modeRef.current === 'manual') {
+      setManualCoord({ lat: coords.lat, long: coords.lng });
+    }
+  };
+
+  const handleMapError = () => {
+    setIsMapReady(false);
+    setMapError(true);
+    setMode('idle');
+    setManualCoord(null);
+    mapCenterRef.current = null;
+  };
 
   const handleCenterChange = (coords: { lat: number; lng: number }) => {
     mapCenterRef.current = coords;
@@ -119,7 +250,7 @@ export default function MapScreen() {
   };
 
   const handleHexagonPress = (h3Index: string) => {
-    const hex = hexagons.find((h) => h.h3Index === h3Index);
+    const hex = mapHexagons.find((h) => h.h3Index === h3Index);
     if (!hex) return;
     haptic(Haptics.ImpactFeedbackStyle.Light);
     setSelectedHexIndex(h3Index);
@@ -127,13 +258,14 @@ export default function MapScreen() {
   };
 
   const confirmManual = async () => {
-    const target = manualCoord || {
-      lat: mapCenterRef.current.lat,
-      long: mapCenterRef.current.lng,
-    };
-    if (!target) return;
+    if (!isMapReady || mapError || !manualCoord) {
+      setToastMsg('MAP UNAVAILABLE — CANNOT DROP PIN');
+      setShowConfirm(true);
+      setTimeout(() => setShowConfirm(false), 2500);
+      return;
+    }
     haptic(Haptics.ImpactFeedbackStyle.Heavy);
-    await addQuick(target.lat, target.long);
+    await addQuick(manualCoord.lat, manualCoord.long);
     haptic(Haptics.ImpactFeedbackStyle.Light);
     setToastMsg('PIN CONFIRMED');
     setShowConfirm(true);
@@ -148,29 +280,31 @@ export default function MapScreen() {
         initialLat={userLocation?.lat || mapDefaultLat}
         initialLng={userLocation?.lng || mapDefaultLng}
         markers={markers}
-        hexagons={hexagons}
+        hexagons={mapHexagons}
         h3MaskEnabled={h3PrivacyMask}
         userLocation={userLocation}
+        focusTarget={focusTarget}
         onMarkerPress={handleMarkerPress}
         onHexagonPress={handleHexagonPress}
         onCenterChange={handleCenterChange}
+        onMapReady={handleMapReady}
+        onMapError={handleMapError}
       />
 
       {/* Privacy Mask Toggle Pill (Top-Right) */}
       <View style={[styles.maskToggleWrap, { top: insets.top + 12 }]}>
-        <TouchableOpacity
-          style={[styles.maskToggleBtn, h3PrivacyMask && styles.maskToggleBtnActive]}
+        <HudButton
+          label={h3PrivacyMask ? '⬡ H3 MASK: ON' : '📍 PINS: RAW'}
+          tone="ghost"
+          size="sm"
           onPress={() => {
             haptic(Haptics.ImpactFeedbackStyle.Medium);
             settings.set({ h3PrivacyMask: !h3PrivacyMask });
           }}
-          activeOpacity={0.8}
           testID="h3-privacy-toggle"
-        >
-          <Text style={[styles.maskToggleText, h3PrivacyMask && styles.maskToggleTextActive]}>
-            {h3PrivacyMask ? '⬡ H3 MASK: ON' : '📍 PINS: RAW'}
-          </Text>
-        </TouchableOpacity>
+          style={[styles.maskToggleBtn, h3PrivacyMask && styles.maskToggleBtnActive]}
+          textStyle={h3PrivacyMask ? styles.maskToggleTextActive : styles.maskToggleText}
+        />
       </View>
 
       {/* Manual mode crosshair — centered, non-interactive */}
@@ -193,9 +327,13 @@ export default function MapScreen() {
 
       {/* Confirmation toast */}
       {showConfirm && (
-        <View style={styles.confirmToast}>
-          <Text style={styles.confirmText}>{toastMsg}</Text>
-        </View>
+        <StatusPill
+          label={toastMsg}
+          tone={toastMsg.includes('ERROR') || toastMsg.includes('UNAVAILABLE') || toastMsg.includes('INVALID') ? 'error' : 'telemetry'}
+          pulse={!(toastMsg.includes('ERROR') || toastMsg.includes('UNAVAILABLE') || toastMsg.includes('INVALID'))}
+          style={styles.confirmToast}
+          textStyle={styles.confirmText}
+        />
       )}
 
       {/* TrustPopupCard — shown when a map node is tapped */}
@@ -213,44 +351,51 @@ export default function MapScreen() {
       )}
 
       {/* HUD action plate — hidden while a node card or hex card is open */}
-      {!selectedNode && !selectedHexagon && <View style={styles.hudPlate}>
+      {!selectedNode && !selectedHexagon && <HudCard style={styles.hudPlate}>
         {mode === 'idle' ? (
           <>
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleQuick} activeOpacity={0.75}>
-              <Text style={styles.primaryBtnText}>ONE-TAP CAPTURE</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
+            <HudButton
+              label="ONE-TAP CAPTURE"
+              tone="primary"
+              onPress={handleQuick}
+              style={styles.actionButton}
+            />
+            <HudButton
+              label={mapError ? 'MAP OFFLINE' : isMapReady ? 'MANUAL PIN' : 'MAP LOADING...'}
+              tone="secondary"
+              disabled={!isMapReady || mapError || !mapCenterRef.current}
               onPress={() => {
+                if (!isMapReady || mapError || !mapCenterRef.current) return;
                 setMode('manual');
                 setManualCoord({
                   lat: mapCenterRef.current.lat,
                   long: mapCenterRef.current.lng,
                 });
               }}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.secondaryBtnText}>MANUAL PIN</Text>
-            </TouchableOpacity>
+              style={styles.actionButton}
+            />
           </>
         ) : (
           <>
             <Text style={styles.warningText}>
               WARN: Inaccurate remote reporting negatively impacts your Verifier Trust Score.
             </Text>
-            <TouchableOpacity style={styles.primaryBtn} onPress={confirmManual} activeOpacity={0.75}>
-              <Text style={styles.primaryBtnText}>CONFIRM PIN</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.cancelBtn}
+            <HudButton
+              label="CONFIRM PIN"
+              tone="primary"
+              disabled={!isMapReady || mapError || !manualCoord}
+              onPress={confirmManual}
+              style={styles.actionButton}
+            />
+            <HudButton
+              label="CANCEL"
+              tone="danger"
               onPress={() => { setMode('idle'); setManualCoord(null); }}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.cancelBtnText}>CANCEL</Text>
-            </TouchableOpacity>
+              style={styles.actionButton}
+            />
           </>
         )}
-      </View>}
+      </HudCard>}
     </View>
   );
 }
@@ -264,16 +409,16 @@ function charSum(str: string): number {
   return str.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
 }
 
-function dbNodeToTrustData(raw: any): TrustNodeData {
+export function dbNodeToTrustData(raw: any): TrustNodeData {
   const sum = charSum(raw.id);
   const type = NODE_TYPES[sum % NODE_TYPES.length];
 
-  const seed = `${raw.id}:${raw.lat.toFixed(8)}:${raw.long.toFixed(8)}`;
-  let hash = '';
-  for (let i = 0; i < seed.length; i++) {
-    hash += seed.charCodeAt(i).toString(16).padStart(2, '0');
-  }
-  const verification_hash = hash.slice(0, 64).padEnd(64, '0');
+  const storedHash =
+    typeof raw.sha256_hash === 'string' && raw.sha256_hash.trim().length > 0
+      ? raw.sha256_hash.trim()
+      : typeof raw.sha256Hash === 'string' && raw.sha256Hash.trim().length > 0
+        ? raw.sha256Hash.trim()
+        : null;
 
   const base = sum % 20;
   let trust_score: number;
@@ -288,7 +433,7 @@ function dbNodeToTrustData(raw: any): TrustNodeData {
     id: raw.id,
     type,
     coordinates: { lat: raw.lat, lng: raw.long },
-    verification_hash,
+    verification_hash: storedHash,
     trust_score,
     discovered_by: `user_${(sum % 999).toString().padStart(3, '0')}`,
     timestamp: new Date(raw.timestamp).toISOString(),
@@ -327,35 +472,12 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: '#6495ED',
     padding: 16, gap: 10,
   },
-  primaryBtn: {
-    backgroundColor: '#00FFFF',
-    paddingVertical: 13, alignItems: 'center', borderRadius: 4,
-  },
-  primaryBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#0A1128', fontWeight: '700', letterSpacing: 2,
-  },
-  secondaryBtn: {
-    borderWidth: 1, borderColor: '#6495ED',
-    paddingVertical: 11, alignItems: 'center', borderRadius: 4,
-  },
-  secondaryBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#6495ED', letterSpacing: 2,
-  },
-  cancelBtn: {
-    borderWidth: 1, borderColor: '#FF5555',
-    paddingVertical: 11, alignItems: 'center', borderRadius: 4,
-  },
-  cancelBtnText: {
-    fontFamily: 'monospace', fontSize: 11, color: '#FF5555', letterSpacing: 2,
-  },
+  actionButton: { width: '100%' },
   warningText: {
     fontFamily: 'monospace', fontSize: 9, color: '#6495ED', textAlign: 'center', letterSpacing: 0.3,
   },
   confirmToast: {
     position: 'absolute', top: 56, alignSelf: 'center',
-    backgroundColor: 'rgba(0, 255, 255, 0.15)',
-    borderWidth: 1, borderColor: '#00FFFF',
-    paddingHorizontal: 16, paddingVertical: 8,
   },
   confirmText: {
     fontFamily: 'monospace', fontSize: 11, color: '#00FFFF', letterSpacing: 1, fontWeight: '700',
@@ -366,12 +488,8 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   maskToggleBtn: {
-    backgroundColor: 'rgba(10, 17, 40, 0.92)',
-    borderWidth: 1,
-    borderColor: '#6495ED',
+    backgroundColor: 'rgba(17, 24, 39, 0.92)',
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 4,
   },
   maskToggleBtnActive: {
     borderColor: '#00FFFF',

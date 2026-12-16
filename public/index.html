@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
+    <title>PatchWork Civic Verification</title>
+    <meta name="description" content="PatchWork civic infrastructure verification ledger and field reporting PWA." />
+    <meta name="theme-color" content="#0B0F14" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PatchWork" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/logo192.png" />
+    <style id="expo-reset">
+      html,
+      body {
+        height: 100%;
+        background: #0B0F14;
+      }
+      body {
+        overflow: hidden;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+        background: #0B0F14;
+      }
+      /* Explicit web layout for @digitalcanopy/ui ModalShell portals (no Tailwind runtime in Expo web). */
+      .pw-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        padding: 16px;
+        background: rgba(0, 0, 0, 0.7);
+        backdrop-filter: blur(4px);
+      }
+      .pw-modal-dialog {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 28rem;
+        max-height: 85vh;
+        max-height: 85dvh;
+        overflow: hidden;
+        border: 1px solid rgba(100, 149, 237, 0.4);
+        border-radius: 12px;
+        background: #111827;
+        font-family: sans-serif;
+      }
+      .pw-modal-dialog:focus {
+        outline: none;
+      }
+      .pw-modal-header {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 20px 20px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      }
+      .pw-modal-header h2 {
+        margin: 0;
+        color: #F9F9F9;
+        font-size: 18px;
+        font-weight: 700;
+      }
+      .pw-modal-header p {
+        margin: 2px 0 0;
+        color: #A8A29E;
+        font-size: 12px;
+      }
+      .pw-modal-header button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border: 0;
+        border-radius: 22px;
+        background: transparent;
+        color: #A8A29E;
+        cursor: pointer;
+      }
+      .pw-modal-header button:focus-visible {
+        outline: 2px solid #06B6D4;
+      }
+      .pw-modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        padding: 20px;
+      }
+      .pw-modal-footer {
+        flex-shrink: 0;
+        padding: 16px;
+        border-top: 1px solid rgba(255, 255, 255, 0.05);
+        background: #111827;
+      }
+    </style>
+    <script>
+      const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      if ((window.location.protocol === 'https:' || isLocalhost) && 'serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (error) {
+            console.warn('[PWA] Service worker registration failed:', error);
+          });
+        });
+      }
+    </script>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run PatchWork.</noscript>
+    <div id="root"></div>
+  </body>
+</html>

@@ -25,6 +25,12 @@
 import { latLngToCell } from 'h3-js';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import {
+  buildHealthPayload,
+  extractDigitalCanopyDependencies,
+  type DeploymentEnvironment,
+} from '@digitalcanopy/health';
+import workerPackageJson from '../package.json';
 
 // ---------------------------------------------------------------------------
 // Environment & Bindings (wrangler.toml + wrangler secret put)
@@ -56,6 +62,18 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   /** Whether hardware attestation is strictly enforced ("true" or undefined/false) */
   REQUIRE_HARDWARE_ATTESTATION?: string;
+  /** Optional public R2 base origin for Cloudflare Edge Image Transformations (PTW-10) */
+  R2_PUBLIC_BASE_URL?: string;
+  /** Toggle for /cdn-cgi/image/ transformations (defaults enabled when R2_PUBLIC_BASE_URL is set) */
+  IMAGE_TRANSFORM_ENABLED?: string;
+  /** Optional override for SunShade Universal Links API origin */
+  LINKS_API_URL?: string;
+  /** Deployment environment name from wrangler.toml [vars] */
+  ENVIRONMENT?: string;
+  /** Optional CI build metadata overrides */
+  GIT_COMMIT_SHA?: string;
+  GIT_BRANCH?: string;
+  BUILD_TIME?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -70,6 +88,24 @@ interface R2EventMessage {
     etag: string;
   };
   action: 'PutObject' | 'CopyObject' | 'CompleteMultipartUpload' | 'DeleteObject';
+}
+
+export function buildEdgeImageUrl(
+  imageKey: string | null | undefined,
+  env: Pick<Env, 'R2_PUBLIC_BASE_URL' | 'IMAGE_TRANSFORM_ENABLED'>,
+  variant: 'thumbnail' | 'detail' = 'detail'
+): string | null {
+  const key = imageKey?.trim().replace(/^\/+/, '');
+  const baseUrl = env.R2_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+  if (!key || !baseUrl) return null;
+
+  if (env.IMAGE_TRANSFORM_ENABLED === 'false') {
+    return `${baseUrl}/${key}`;
+  }
+
+  const width = variant === 'thumbnail' ? 320 : 1280;
+  const quality = variant === 'thumbnail' ? 75 : 85;
+  return `${baseUrl}/cdn-cgi/image/width=${width},quality=${quality},format=auto,fit=scale-down/${key}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +130,7 @@ export function getCorsHeaders(request: Request, env: Env): Record<string, strin
     const defaultOrigins = [
       'https://patchwork-stag.sunshade.icu',
       'https://patchwork.sunshade.icu',
+      'https://patchwork.pages.dev',
       'http://localhost:3000',
       'http://localhost:8081',
     ];
@@ -174,9 +211,15 @@ function verifyCronAuth(request: Request, env: Env): boolean {
 async function fetchNode(
   env: Env,
   uploadId: string
-): Promise<{ node_id: string; status: string; latitude?: number | null; longitude?: number | null } | null> {
+): Promise<{
+  node_id: string;
+  user_id?: string | null;
+  status: string;
+  latitude?: number | null;
+  longitude?: number | null;
+} | null> {
   try {
-    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${uploadId}&select=node_id,status,latitude,longitude`;
+    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}&select=node_id,user_id,status,latitude,longitude`;
     const res = await fetch(url, {
       headers: {
         apikey: env.SUPABASE_SERVICE_KEY,
@@ -189,6 +232,7 @@ async function fetchNode(
     if (typeof res.json !== 'function') return null;
     const rows = (await res.json()) as Array<{
       node_id: string;
+      user_id?: string | null;
       status: string;
       latitude?: number | null;
       longitude?: number | null;
@@ -200,14 +244,16 @@ async function fetchNode(
 }
 
 // ---------------------------------------------------------------------------
-// Helper: Create pending node on presigned URL generation (records GPS & user)
+// Helper: Create pending node on presigned URL generation or quick report sync
 // ---------------------------------------------------------------------------
 async function createPendingNode(
   env: Env,
   uploadId: string,
   userId: string | null,
   latitude: number,
-  longitude: number
+  longitude: number,
+  syncStatus: string = 'pending_sync',
+  allowOverwrite: boolean = false
 ): Promise<void> {
   const url = `${env.SUPABASE_URL}/rest/v1/nodes?on_conflict=node_id`;
   const res = await fetch(url, {
@@ -216,7 +262,7 @@ async function createPendingNode(
       'Content-Type': 'application/json',
       apikey: env.SUPABASE_SERVICE_KEY,
       Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
-      Prefer: 'resolution=merge-duplicates',
+      Prefer: allowOverwrite ? 'resolution=merge-duplicates' : 'resolution=ignore-duplicates',
       'Accept-Profile': 'patchwork',
       'Content-Profile': 'patchwork',
     },
@@ -226,7 +272,7 @@ async function createPendingNode(
       latitude,
       longitude,
       status: 'pending',
-      sync_status: 'pending_sync',
+      sync_status: syncStatus,
     }),
   });
 
@@ -301,15 +347,58 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    // Health check
-    if (url.pathname === '/health' || url.pathname === '/') {
-      return Response.json(
-        { status: 'ok', timestamp: new Date().toISOString() },
-        { headers: corsHeaders }
+    // Health check (canonical @digitalcanopy/health on /health and /api/health)
+    if (url.pathname === '/health' || url.pathname === '/api/health' || url.pathname === '/') {
+      const normalizedEnv: DeploymentEnvironment =
+        env.ENVIRONMENT === 'production'
+          ? 'production'
+          : env.ENVIRONMENT === 'preview'
+            ? 'preview'
+            : env.ENVIRONMENT === 'development'
+              ? 'development'
+              : 'staging';
+
+      const healthEnv: Record<string, string | undefined> = {
+        SUPABASE_URL: env.SUPABASE_URL,
+        SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY,
+        APP_ENV: normalizedEnv,
+        GIT_COMMIT_SHA: env.GIT_COMMIT_SHA,
+        GIT_BRANCH: env.GIT_BRANCH,
+        BUILD_TIME: env.BUILD_TIME,
+        INTERNAL_HEALTH_TOKEN: env.CRON_SECRET,
+      };
+
+      const payload = await buildHealthPayload(
+        {
+          appId: 'patchwork-upload-processor',
+          displayName: 'PatchWork Upload Processor Worker',
+          version: workerPackageJson.version,
+          env: healthEnv,
+          includeSystemMetrics: false,
+          supabase: env.SUPABASE_URL
+            ? { url: env.SUPABASE_URL, anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY }
+            : false,
+        },
+        { request }
       );
+
+      if (Object.keys(payload.dependencies?.digitalCanopy ?? {}).length === 0) {
+        payload.dependencies = extractDigitalCanopyDependencies(
+          workerPackageJson as unknown as Record<string, unknown>
+        );
+      }
+
+      const httpStatus = payload.status === 'unhealthy' ? 503 : 200;
+      return Response.json(payload, {
+        status: httpStatus,
+        headers: {
+          ...corsHeaders,
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      });
     }
 
-    // /api/nodes — Bounding box query (GET) and offline report synchronization (POST)
+    // /api/nodes — Bounding box query (GET), owner lookup (?mine=true), and offline report sync (POST)
     if (url.pathname === '/api/nodes') {
       if (request.method === 'POST') {
         try {
@@ -328,10 +417,27 @@ export default {
           }
 
           const nodeId = body.node_id || crypto.randomUUID();
-          const authHeader = request.headers.get('Authorization');
-          const userId = authHeader?.startsWith('Bearer ') ? 'authenticated_user' : null;
+          const authHeader = request.headers.get('Authorization') || request.headers.get('authorization');
+          const caller = authHeader?.startsWith('Bearer ')
+            ? await verifySupabaseToken(env, authHeader.slice(7))
+            : null;
+          const userId = caller?.id ?? null;
 
-          await createPendingNode(env, nodeId, userId, body.latitude, body.longitude);
+          const existing = await fetchNode(env, nodeId);
+          if (existing) {
+            if (existing.user_id && existing.user_id !== caller?.id) {
+              return Response.json(
+                { error: 'Cannot overwrite report owned by another verifier.' },
+                { status: 403, headers: corsHeaders }
+              );
+            }
+            return Response.json(
+              { success: true, node_id: nodeId, status: existing.status },
+              { status: 200, headers: corsHeaders }
+            );
+          }
+
+          await createPendingNode(env, nodeId, userId, body.latitude, body.longitude, 'synced', false);
 
           return Response.json(
             { success: true, node_id: nodeId, status: 'pending' },
@@ -347,6 +453,77 @@ export default {
 
       if (request.method !== 'GET') {
         return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const authHeader = request.headers.get('Authorization') || request.headers.get('authorization');
+      const caller = authHeader?.startsWith('Bearer ')
+        ? await verifySupabaseToken(env, authHeader.slice(7))
+        : null;
+      const mineOnly = url.searchParams.get('mine') === 'true';
+
+      if (mineOnly) {
+        if (!caller) {
+          return Response.json(
+            { error: 'Authentication required to list your uploaded reports.' },
+            { status: 401, headers: corsHeaders }
+          );
+        }
+
+        try {
+          const key = env.SUPABASE_SERVICE_KEY || env.SUPABASE_ANON_KEY || '';
+          const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,user_id,latitude,longitude,status,sync_status,image_key,h3_index,sha256_hash,created_at&user_id=eq.${encodeURIComponent(caller.id)}&order=created_at.desc&limit=100`;
+          const dbRes = await fetch(queryUrl, {
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`,
+              'Accept-Profile': 'patchwork',
+              'Content-Profile': 'patchwork',
+            },
+          });
+
+          if (!dbRes.ok) {
+            const errText = await dbRes.text();
+            return Response.json(
+              { error: `Database query failed: ${errText.slice(0, 200)}` },
+              { status: 500, headers: corsHeaders }
+            );
+          }
+
+          const rows = (await dbRes.json()) as Array<{
+            node_id: string;
+            user_id?: string | null;
+            latitude: number;
+            longitude: number;
+            status: string;
+            sync_status: string;
+            image_key?: string | null;
+            h3_index?: string | null;
+            sha256_hash?: string | null;
+            created_at: string;
+          }>;
+
+          const nodes = rows
+            .filter((r) => !r.user_id || r.user_id === caller.id)
+            .map((r) => ({
+              id: r.node_id,
+              node_id: r.node_id,
+              latitude: r.latitude,
+              longitude: r.longitude,
+              status: r.status,
+              sync_status: r.sync_status,
+              image_key: r.image_key ?? null,
+              image_url: buildEdgeImageUrl(r.image_key, env, 'detail'),
+              thumbnail_url: buildEdgeImageUrl(r.image_key, env, 'thumbnail'),
+              h3_index: r.h3_index ?? null,
+              sha256_hash: r.sha256_hash ?? null,
+              created_at: r.created_at,
+            }));
+
+          return Response.json({ nodes }, { headers: corsHeaders });
+        } catch (err: any) {
+          console.error('[NODES] Owner lookup failed:', err);
+          return Response.json({ error: 'Internal server error' }, { status: 500, headers: corsHeaders });
+        }
       }
 
       const min_lat = url.searchParams.get('min_lat');
@@ -375,7 +552,10 @@ export default {
 
       try {
         const key = env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY;
-        const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,latitude,longitude,status,sync_status,image_key,h3_index,created_at&latitude=gte.${minLat}&latitude=lte.${maxLat}&longitude=gte.${minLng}&longitude=lte.${maxLng}&order=node_id.asc`;
+        const accessFilter = caller
+          ? `&or=(status.eq.verified,user_id.eq.${encodeURIComponent(caller.id)})`
+          : '&status=eq.verified';
+        const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,user_id,latitude,longitude,status,sync_status,image_key,h3_index,sha256_hash,created_at&latitude=gte.${minLat}&latitude=lte.${maxLat}&longitude=gte.${minLng}&longitude=lte.${maxLng}${accessFilter}&order=node_id.asc`;
 
         const dbRes = await fetch(queryUrl, {
           headers: {
@@ -396,30 +576,154 @@ export default {
 
         const rows = (await dbRes.json()) as Array<{
           node_id: string;
+          user_id?: string | null;
           latitude: number;
           longitude: number;
           status: string;
           sync_status: string;
           image_key?: string | null;
           h3_index?: string | null;
+          sha256_hash?: string | null;
           created_at: string;
         }>;
 
-        const nodes = rows.map((r) => ({
-          id: r.node_id,
-          node_id: r.node_id,
-          latitude: r.latitude,
-          longitude: r.longitude,
-          status: r.status,
-          sync_status: r.sync_status,
-          image_key: r.image_key ?? null,
-          h3_index: r.h3_index ?? null,
-          created_at: r.created_at,
-        }));
+        const nodes = rows
+          .filter((r) => r.status === 'verified' || (caller !== null && r.user_id === caller.id))
+          .map((r) => {
+            const canExposeMedia = r.status === 'verified' || (caller !== null && r.user_id === caller.id);
+            const safeImageKey = canExposeMedia ? (r.image_key ?? null) : null;
+            return {
+              id: r.node_id,
+              node_id: r.node_id,
+              latitude: r.latitude,
+              longitude: r.longitude,
+              status: r.status,
+              sync_status: r.sync_status,
+              image_key: safeImageKey,
+              image_url: buildEdgeImageUrl(safeImageKey, env, 'detail'),
+              thumbnail_url: buildEdgeImageUrl(safeImageKey, env, 'thumbnail'),
+              h3_index: r.h3_index ?? null,
+              sha256_hash: r.sha256_hash ?? null,
+              created_at: r.created_at,
+            };
+          });
 
         return Response.json({ nodes }, { headers: corsHeaders });
       } catch (err: any) {
         console.error('[NODES] Bounding box query failed:', err);
+        return Response.json({ error: 'Internal server error' }, { status: 500, headers: corsHeaders });
+      }
+    }
+
+    // GET /api/catalog/ads — Public verified-only corridor advertising audit feed
+    if (url.pathname === '/api/catalog/ads') {
+      if (request.method !== 'GET') {
+        return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const corridorFilter = (url.searchParams.get('corridor') || '').trim();
+      const statusFilter = (url.searchParams.get('status') || 'ALL').trim();
+      const bufferOnly = url.searchParams.get('buffer_only') === 'true';
+
+      try {
+        const key = env.SUPABASE_ANON_KEY || env.SUPABASE_SERVICE_KEY;
+        const corridorParam = corridorFilter
+          ? `&h3_index=ilike.${encodeURIComponent(corridorFilter)}*`
+          : '';
+        const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,latitude,longitude,image_key,sha256_hash,h3_index,status,luminance_lux,metadata,created_at,updated_at&status=eq.verified${corridorParam}&order=created_at.desc&limit=100`;
+
+        const dbRes = await fetch(queryUrl, {
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Accept-Profile': 'patchwork',
+            'Content-Profile': 'patchwork',
+          },
+        });
+
+        if (!dbRes.ok) {
+          const errText = await dbRes.text();
+          return Response.json(
+            { error: `Catalog query failed: ${errText.slice(0, 200)}` },
+            { status: 500, headers: corsHeaders }
+          );
+        }
+
+        const rows = (await dbRes.json()) as Array<{
+          node_id: string;
+          latitude: number;
+          longitude: number;
+          image_key?: string | null;
+          sha256_hash?: string | null;
+          h3_index?: string | null;
+          status: string;
+          luminance_lux?: number | null;
+          metadata?: Record<string, any> | null;
+          created_at: string;
+          updated_at?: string | null;
+        }>;
+
+        const items = rows
+          .filter((node) => node.status === 'verified')
+          .map((node) => {
+            const meta = node.metadata || {};
+            const stance: 'Deliberating' | 'Decree Served' | 'Remediated' =
+              meta.community_stance ||
+              (meta.remediated_at ? 'Remediated' : meta.decree_served_at ? 'Decree Served' : 'Deliberating');
+
+            const isInsideBuffer = meta.inside_school_buffer != null ? Boolean(meta.inside_school_buffer) : false;
+            const schoolDistM = meta.nearest_school_dist_m != null ? Number(meta.nearest_school_dist_m) : null;
+            const photoUrl =
+              buildEdgeImageUrl(node.image_key, env, 'detail') ||
+              (node.image_key ? `https://ports.patchwork.live/${node.image_key}` : '') ||
+              meta.photo_url ||
+              '';
+            const remediatedPhotoUrl =
+              buildEdgeImageUrl(meta.remediated_image_key, env, 'detail') ||
+              (meta.remediated_image_key ? `https://ports.patchwork.live/${meta.remediated_image_key}` : '') ||
+              meta.remediated_photo_url ||
+              undefined;
+
+            return {
+              id: node.node_id,
+              h3Res8: node.h3_index || '8828308281fffff',
+              parcelId: meta.parcel_id ? `PIN-${meta.parcel_id}` : `PIN-${node.node_id.substring(0, 8).toUpperCase()}`,
+              latitude: node.latitude,
+              longitude: node.longitude,
+              timestamp: node.created_at,
+              photoUrl,
+              remediatedPhotoUrl: stance === 'Remediated' ? remediatedPhotoUrl : undefined,
+              insideSchoolBuffer: isInsideBuffer,
+              nearestSchoolDistM: schoolDistM,
+              luminanceNits:
+                meta.luminance_nits ?? (node.luminance_lux ? Math.round(node.luminance_lux / 3.14159) : undefined),
+              communityStance: stance,
+              decreeServedAt: meta.decree_served_at ?? null,
+              remediatedAt: stance === 'Remediated' ? (meta.remediated_at ?? node.updated_at ?? null) : null,
+              ocrText: meta.ocr_raw_text || undefined,
+            };
+          });
+
+        const filtered = items.filter((item) => {
+          if (statusFilter !== 'ALL' && item.communityStance !== statusFilter) return false;
+          if (bufferOnly && !item.insideSchoolBuffer) return false;
+          return true;
+        });
+
+        return Response.json(
+          {
+            items: filtered,
+            metrics: {
+              totalAudited: items.length,
+              monitoredCorridors: new Set(items.map((i) => i.h3Res8)).size,
+              schoolBufferBreaches: items.filter((i) => i.insideSchoolBuffer).length,
+              remediatedAds: items.filter((i) => i.communityStance === 'Remediated').length,
+            },
+          },
+          { headers: corsHeaders }
+        );
+      } catch (err: any) {
+        console.error('[CATALOG] Query failed:', err);
         return Response.json({ error: 'Internal server error' }, { status: 500, headers: corsHeaders });
       }
     }
@@ -546,6 +850,47 @@ export default {
         return Response.json(
           { error: 'Failed to generate upload URL.' },
           { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+
+    // POST /api/links/shorten — Same-origin proxy to SunShade Links API (avoids browser CORS preflight)
+    if (url.pathname === '/api/links/shorten') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const destination = typeof body?.destination === 'string' ? body.destination.trim() : '';
+      if (!destination || !/^https?:\/\//i.test(destination)) {
+        return Response.json(
+          { error: 'A valid http(s) destination URL is required.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+
+      const linksBaseUrl = (env.LINKS_API_URL || 'https://links.sunshade.icu').replace(/\/+$/, '');
+      try {
+        const upstreamRes = await fetch(`${linksBaseUrl}/api/v1/links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'x-tenant-id': 'patchwork',
+          },
+          body: JSON.stringify({
+            ...body,
+            destination,
+            tenant_id: typeof body?.tenant_id === 'string' ? body.tenant_id : 'patchwork',
+          }),
+        });
+
+        const payload = await upstreamRes.json().catch(() => ({}));
+        return Response.json(payload, { status: upstreamRes.status, headers: corsHeaders });
+      } catch (err: any) {
+        return Response.json(
+          { error: `Links upstream unavailable: ${err?.message || 'unknown error'}` },
+          { status: 502, headers: corsHeaders }
         );
       }
     }

@@ -1,0 +1,17 @@
+{
+  "rules": [
+    {
+      "id": "patchwork-production-presigned-uploads",
+      "allowed": {
+        "origins": [
+          "https://patchwork.sunshade.icu",
+          "https://patchwork.pages.dev"
+        ],
+        "methods": ["GET", "PUT", "HEAD"],
+        "headers": ["*"]
+      },
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3000
+    }
+  ]
+}

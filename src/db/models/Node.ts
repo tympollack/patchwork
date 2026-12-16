@@ -10,6 +10,11 @@ export default class Node extends Model {
   @field('status') status!: string;
   @field('sync_status') nodeSyncStatus!: string;
   @field('description') description!: string | null;
+  @field('owner_id') ownerId!: string | null;
+  @field('image_key') imageKey!: string | null;
+  @field('image_url') imageUrl!: string | null;
+  @field('thumbnail_url') thumbnailUrl!: string | null;
+  @field('sha256_hash') sha256Hash!: string | null;
 
   @writer async markSynced() {
     await this.update((n: any) => {

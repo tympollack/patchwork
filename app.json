@@ -2,10 +2,11 @@
   "expo": {
     "name": "PatchWork",
     "slug": "frontend",
+    "scheme": "patchwork",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "plugins": [
       [
         "expo-camera",
@@ -44,7 +45,18 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single",
+      "name": "PatchWork Civic Verification",
+      "shortName": "PatchWork",
+      "lang": "en",
+      "scope": "/",
+      "startUrl": "/",
+      "display": "standalone",
+      "orientation": "portrait",
+      "themeColor": "#0B0F14",
+      "backgroundColor": "#0B0F14"
     }
   }
 }

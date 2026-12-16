@@ -18,7 +18,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { AtmosphericBadge, GlassCard } from '@digitalcanopy/ui';
+import { AtmosphericBadge } from '@digitalcanopy/ui';
+import HudCard from './ui/HudCard';
+import HudButton from './ui/HudButton';
+import { createNodeShortlink } from '../services/shortlinks';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -28,7 +31,7 @@ export interface TrustNodeData {
   id: string;
   type: NodeType;
   coordinates: { lat: number; lng: number };
-  verification_hash: string;
+  verification_hash: string | null;
   trust_score: number;
   discovered_by: string;
   timestamp: string;
@@ -78,6 +81,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
   const translateY = useRef(new Animated.Value(32)).current;
   const opacity    = useRef(new Animated.Value(0)).current;
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   // Slide-up + fade-in entry animation
   useEffect(() => {
@@ -96,6 +100,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
   const barFilled  = Math.round(node.trust_score / 10); // 0–10 segments
 
   const handleCopy = async () => {
+    if (!node.verification_hash) return;
     try {
       await Clipboard.setStringAsync(node.verification_hash);
       setCopied(true);
@@ -105,8 +110,20 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
     }
   };
 
+  const handleShareLink = async () => {
+    try {
+      const { shortUrl } = await createNodeShortlink(node.id);
+      await Clipboard.setStringAsync(shortUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — silently no-op
+    }
+  };
+
   return (
-    <Animated.View style={[styles.card, { transform: [{ translateY }], opacity }]}>
+    <Animated.View style={{ transform: [{ translateY }], opacity }}>
+      <HudCard style={styles.card}>
 
       {/* ── HEADER ────────────────────────────────────────────────────────── */}
       <View style={styles.header}>
@@ -169,35 +186,63 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
       <View style={styles.section}>
         <Text style={styles.sectionLabel}>{'// '}VERIFICATION HASH</Text>
         <View style={styles.hashRow}>
-          <Text style={styles.hashText} selectable>
-            {truncateHash(node.verification_hash)}
-          </Text>
-          <TouchableOpacity
-            style={[styles.copyBtn, copied && styles.copyBtnActive]}
-            onPress={handleCopy}
-            activeOpacity={0.7}
-          >
-            <Ionicons
-              name={copied ? 'checkmark' : 'copy-outline'}
-              size={11}
-              color={copied ? '#00FF88' : '#6495ED'}
-            />
-            <Text style={[styles.copyLabel, copied && styles.copyLabelActive]}>
-              {copied ? 'COPIED' : 'COPY'}
+          {node.verification_hash ? (
+            <>
+              <Text testID="verification-hash-value" style={styles.hashText} selectable>
+                {truncateHash(node.verification_hash)}
+              </Text>
+              <HudButton
+                testID="copy-verification-hash-btn"
+                label={copied ? 'COPIED' : 'COPY'}
+                tone="ghost"
+                size="sm"
+                onPress={handleCopy}
+                icon={(
+                  <Ionicons
+                    name={copied ? 'checkmark' : 'copy-outline'}
+                    size={11}
+                    color={copied ? '#00FF88' : '#6495ED'}
+                  />
+                )}
+                style={[styles.copyBtn, copied && styles.copyBtnActive]}
+                textStyle={copied ? styles.copyLabelActive : undefined}
+              />
+            </>
+          ) : (
+            <Text testID="verification-hash-unavailable" style={styles.hashUnavailableText}>
+              UNAVAILABLE — PENDING DIGEST
             </Text>
-          </TouchableOpacity>
+          )}
         </View>
       </View>
 
       {/* ── COORDINATES ───────────────────────────────────────────────────── */}
       <View style={styles.section}>
         <Text style={styles.sectionLabel}>{'// '}COORDINATES</Text>
-        <Text style={styles.coordText}>
-          {'LAT '}
-          {node.coordinates.lat.toFixed(6)}
-          {'   LNG '}
-          {node.coordinates.lng.toFixed(6)}
-        </Text>
+        <View style={styles.hashRow}>
+          <Text style={styles.coordText}>
+            {'LAT '}
+            {node.coordinates.lat.toFixed(6)}
+            {'   LNG '}
+            {node.coordinates.lng.toFixed(6)}
+          </Text>
+          <HudButton
+            testID="share-node-link-btn"
+            label={linkCopied ? 'LINK COPIED' : 'SHARE LINK'}
+            tone="ghost"
+            size="sm"
+            onPress={handleShareLink}
+            icon={(
+              <Ionicons
+                name={linkCopied ? 'checkmark' : 'link-outline'}
+                size={11}
+                color={linkCopied ? '#00FF88' : '#00FFFF'}
+              />
+            )}
+            style={[styles.copyBtn, linkCopied && styles.copyBtnActive]}
+            textStyle={linkCopied ? styles.copyLabelActive : undefined}
+          />
+        </View>
       </View>
 
       <View style={styles.divider} />
@@ -211,6 +256,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
         <Text style={styles.footerText}>{timeAgo(node.timestamp)}</Text>
       </View>
 
+      </HudCard>
     </Animated.View>
   );
 }
@@ -264,8 +310,8 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   closeBtn: {
-    width: 24,
-    height: 24,
+    width: 36,
+    height: 36,
     borderWidth: 1,
     borderColor: '#6495ED',
     alignItems: 'center',
@@ -356,24 +402,20 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     flex: 1,
   },
+  hashUnavailableText: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    color: '#6495ED',
+    letterSpacing: 0.4,
+    flex: 1,
+  },
   copyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderWidth: 1,
     borderColor: '#6495ED',
     paddingHorizontal: 8,
-    paddingVertical: 4,
   },
   copyBtnActive: {
     borderColor: '#00FF88',
     backgroundColor: 'rgba(0, 255, 136, 0.08)',
-  },
-  copyLabel: {
-    fontFamily: 'monospace',
-    fontSize: 9,
-    color: '#6495ED',
-    letterSpacing: 1,
   },
   copyLabelActive: {
     color: '#00FF88',
