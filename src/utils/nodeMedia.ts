@@ -2,17 +2,26 @@ export interface NodeMediaFields {
   id: string;
   lat: number;
   long: number;
+  status?: string;
+  syncStatus?: string;
   imageKey?: string | null;
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
+  sha256Hash?: string | null;
 }
 
 export interface RemoteNodeMediaPayload {
   node_id?: string;
   id?: string;
+  latitude?: number;
+  longitude?: number;
+  status?: string;
+  sync_status?: string;
+  created_at?: string;
   image_key?: string | null;
   image_url?: string | null;
   thumbnail_url?: string | null;
+  sha256_hash?: string | null;
 }
 
 export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
@@ -35,11 +44,17 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
     const imageKey = match.image_key ?? node.imageKey ?? null;
     const imageUrl = match.image_url ?? node.imageUrl ?? null;
     const thumbnailUrl = match.thumbnail_url ?? node.thumbnailUrl ?? null;
+    const sha256Hash = match.sha256_hash ?? node.sha256Hash ?? null;
+    const nextStatus = match.status ?? node.status;
+    const nextSyncStatus = match.sync_status ?? node.syncStatus;
 
     if (
       imageKey === (node.imageKey ?? null) &&
       imageUrl === (node.imageUrl ?? null) &&
-      thumbnailUrl === (node.thumbnailUrl ?? null)
+      thumbnailUrl === (node.thumbnailUrl ?? null) &&
+      sha256Hash === (node.sha256Hash ?? null) &&
+      nextStatus === node.status &&
+      nextSyncStatus === node.syncStatus
     ) {
       return node;
     }
@@ -47,9 +62,12 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
     changed = true;
     return {
       ...node,
+      ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+      ...(nextSyncStatus !== undefined ? { syncStatus: nextSyncStatus } : {}),
       imageKey,
       imageUrl,
       thumbnailUrl,
+      sha256Hash,
     };
   });
 
@@ -61,13 +79,17 @@ export function preserveExistingMedia<T extends NodeMediaFields>(
   existing: T[]
 ): T[] {
   if (!incoming.length || !existing.length) return incoming;
-  const mediaById = new Map<string, Pick<NodeMediaFields, 'imageKey' | 'imageUrl' | 'thumbnailUrl'>>();
+  const mediaById = new Map<
+    string,
+    Pick<NodeMediaFields, 'imageKey' | 'imageUrl' | 'thumbnailUrl' | 'sha256Hash'>
+  >();
   for (const item of existing) {
-    if (item.imageKey || item.imageUrl || item.thumbnailUrl) {
+    if (item.imageKey || item.imageUrl || item.thumbnailUrl || item.sha256Hash) {
       mediaById.set(item.id, {
         imageKey: item.imageKey ?? null,
         imageUrl: item.imageUrl ?? null,
         thumbnailUrl: item.thumbnailUrl ?? null,
+        sha256Hash: item.sha256Hash ?? null,
       });
     }
   }
@@ -81,6 +103,7 @@ export function preserveExistingMedia<T extends NodeMediaFields>(
       imageKey: item.imageKey ?? prev.imageKey ?? null,
       imageUrl: item.imageUrl ?? prev.imageUrl ?? null,
       thumbnailUrl: item.thumbnailUrl ?? prev.thumbnailUrl ?? null,
+      sha256Hash: item.sha256Hash ?? prev.sha256Hash ?? null,
     };
   });
 }
@@ -88,7 +111,8 @@ export function preserveExistingMedia<T extends NodeMediaFields>(
 export async function fetchRemoteNodeMedia(
   nodes: Array<{ lat: number; long: number }>,
   apiBase: string,
-  fetchFn: typeof fetch = globalThis.fetch
+  fetchFn: typeof fetch = globalThis.fetch,
+  authToken?: string | null
 ): Promise<RemoteNodeMediaPayload[]> {
   if (!nodes.length || !apiBase?.trim()) return [];
 
@@ -110,7 +134,23 @@ export async function fetchRemoteNodeMedia(
   const pad = 0.005;
   const base = apiBase.trim().replace(/\/+$/, '');
   const query = `min_lat=${minLat - pad}&min_lng=${minLng - pad}&max_lat=${maxLat + pad}&max_lng=${maxLng + pad}`;
-  const res = await fetchFn(`${base}/api/nodes?${query}`);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+  const res = await fetchFn(`${base}/api/nodes?${query}`, headers ? { headers } : undefined);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { nodes?: RemoteNodeMediaPayload[] };
+  return Array.isArray(data.nodes) ? data.nodes : [];
+}
+
+export async function fetchOwnedRemoteNodes(
+  apiBase: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+  authToken?: string | null
+): Promise<RemoteNodeMediaPayload[]> {
+  if (!apiBase?.trim() || !authToken) return [];
+  const base = apiBase.trim().replace(/\/+$/, '');
+  const res = await fetchFn(`${base}/api/nodes?mine=true`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
   if (!res.ok) return [];
   const data = (await res.json()) as { nodes?: RemoteNodeMediaPayload[] };
   return Array.isArray(data.nodes) ? data.nodes : [];

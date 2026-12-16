@@ -10,6 +10,13 @@ export interface MarkerData {
   status?: string;
 }
 
+export interface MapFocusTarget {
+  lat: number;
+  lng: number;
+  zoom?: number;
+  key: string;
+}
+
 export interface OSMMapProps {
   initialLat: number;
   initialLng: number;
@@ -17,9 +24,12 @@ export interface OSMMapProps {
   hexagons?: H3HexagonCell[];
   h3MaskEnabled?: boolean;
   userLocation?: { lat: number; lng: number; heading: number } | null;
+  focusTarget?: MapFocusTarget | null;
   onMarkerPress?: (id: string) => void;
   onHexagonPress?: (h3Index: string) => void;
   onCenterChange?: (coords: { lat: number; lng: number }) => void;
+  onMapReady?: (center: { lat: number; lng: number }) => void;
+  onMapError?: (reason: string) => void;
 }
 
 const VALID_STATUSES = ['pending', 'awaiting_verification', 'verified', 'denied', 'archived'];
@@ -31,13 +41,17 @@ export default function OSMMap({
   hexagons = [],
   h3MaskEnabled = true,
   userLocation,
+  focusTarget,
   onMarkerPress,
   onHexagonPress,
   onCenterChange,
+  onMapReady,
+  onMapError,
 }: OSMMapProps) {
   const webViewRef = useRef<WebView>(null);
   const isMapReadyRef = useRef<boolean>(false);
   const lastLayersPayloadRef = useRef<string>('');
+  const lastFocusKeyRef = useRef<string>('');
 
   // Sanitized marker data — only numeric lat/lng and alphanumeric ID
   const sanitizedMarkers = useMemo(
@@ -289,6 +303,17 @@ export default function OSMMap({
     pushUserLocation();
   }, [userLocation]);
 
+  // Apply one-time focus target (e.g., deep-linked H3 cell or node)
+  useEffect(() => {
+    if (!isMapReadyRef.current || !focusTarget || focusTarget.key === lastFocusKeyRef.current) return;
+    if (!isFinite(focusTarget.lat) || !isFinite(focusTarget.lng)) return;
+    lastFocusKeyRef.current = focusTarget.key;
+    const zoom = isFinite(focusTarget.zoom ?? NaN) ? Number(focusTarget.zoom) : 15;
+    webViewRef.current?.injectJavaScript(
+      `if (typeof window.setCenter === 'function') { window.setCenter(${Number(focusTarget.lat)}, ${Number(focusTarget.lng)}, ${zoom}); } true;`
+    );
+  }, [focusTarget]);
+
   return (
     <View style={styles.container} testID="osm-map-view">
       <WebView
@@ -305,11 +330,22 @@ export default function OSMMap({
             const data = JSON.parse(event.nativeEvent.data);
             if (data.type === 'mapReady') {
               isMapReadyRef.current = true;
-              if (onCenterChange && typeof data.lat === 'number' && typeof data.lng === 'number') {
-                onCenterChange({ lat: data.lat, lng: data.lng });
+              if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+                onMapReady?.({ lat: data.lat, lng: data.lng });
+                onCenterChange?.({ lat: data.lat, lng: data.lng });
               }
               pushLayersUpdate();
               pushUserLocation();
+              if (focusTarget && focusTarget.key !== lastFocusKeyRef.current && isFinite(focusTarget.lat) && isFinite(focusTarget.lng)) {
+                lastFocusKeyRef.current = focusTarget.key;
+                const zoom = isFinite(focusTarget.zoom ?? NaN) ? Number(focusTarget.zoom) : 15;
+                webViewRef.current?.injectJavaScript(
+                  `if (typeof window.setCenter === 'function') { window.setCenter(${Number(focusTarget.lat)}, ${Number(focusTarget.lng)}, ${zoom}); } true;`
+                );
+              }
+            } else if (data.type === 'mapError') {
+              isMapReadyRef.current = false;
+              onMapError?.(String(data.reason || 'leaflet_unavailable'));
             } else if (data.type === 'centerChange' && onCenterChange) {
               onCenterChange({ lat: data.lat, lng: data.lng });
             } else if (data.type === 'markerPress' && onMarkerPress) {

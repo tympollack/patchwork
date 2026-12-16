@@ -31,7 +31,7 @@ export interface TrustNodeData {
   id: string;
   type: NodeType;
   coordinates: { lat: number; lng: number };
-  verification_hash: string;
+  verification_hash: string | null;
   trust_score: number;
   discovered_by: string;
   timestamp: string;
@@ -100,6 +100,7 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
   const barFilled  = Math.round(node.trust_score / 10); // 0–10 segments
 
   const handleCopy = async () => {
+    if (!node.verification_hash) return;
     try {
       await Clipboard.setStringAsync(node.verification_hash);
       setCopied(true);
@@ -185,24 +186,33 @@ export default function TrustPopupCard({ node, onClose }: TrustPopupCardProps) {
       <View style={styles.section}>
         <Text style={styles.sectionLabel}>{'// '}VERIFICATION HASH</Text>
         <View style={styles.hashRow}>
-          <Text style={styles.hashText} selectable>
-            {truncateHash(node.verification_hash)}
-          </Text>
-          <HudButton
-            label={copied ? 'COPIED' : 'COPY'}
-            tone="ghost"
-            size="sm"
-            onPress={handleCopy}
-            icon={(
-              <Ionicons
-                name={copied ? 'checkmark' : 'copy-outline'}
-                size={11}
-                color={copied ? '#00FF88' : '#6495ED'}
+          {node.verification_hash ? (
+            <>
+              <Text testID="verification-hash-value" style={styles.hashText} selectable>
+                {truncateHash(node.verification_hash)}
+              </Text>
+              <HudButton
+                testID="copy-verification-hash-btn"
+                label={copied ? 'COPIED' : 'COPY'}
+                tone="ghost"
+                size="sm"
+                onPress={handleCopy}
+                icon={(
+                  <Ionicons
+                    name={copied ? 'checkmark' : 'copy-outline'}
+                    size={11}
+                    color={copied ? '#00FF88' : '#6495ED'}
+                  />
+                )}
+                style={[styles.copyBtn, copied && styles.copyBtnActive]}
+                textStyle={copied ? styles.copyLabelActive : undefined}
               />
-            )}
-            style={[styles.copyBtn, copied && styles.copyBtnActive]}
-            textStyle={copied ? styles.copyLabelActive : undefined}
-          />
+            </>
+          ) : (
+            <Text testID="verification-hash-unavailable" style={styles.hashUnavailableText}>
+              UNAVAILABLE — PENDING DIGEST
+            </Text>
+          )}
         </View>
       </View>
 
@@ -389,6 +399,13 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     fontSize: 12,
     color: '#00FFFF',
+    letterSpacing: 0.4,
+    flex: 1,
+  },
+  hashUnavailableText: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    color: '#6495ED',
     letterSpacing: 0.4,
     flex: 1,
   },

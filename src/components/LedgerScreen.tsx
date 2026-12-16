@@ -191,10 +191,11 @@ export default function LedgerScreen() {
   const nodes = useNodeStore((s) => s.nodes);
   const insets = useSafeAreaInsets();
   const updateDescription = useNodeStore((s) => s.updateNodeDescription);
+  const syncPendingReports = useNodeStore((s) => s.syncPendingReports);
   const hydrateRemoteMedia = useNodeStore((s) => s.hydrateRemoteMedia);
 
   useEffect(() => {
-    if (nodes.length > 0 && hydrateRemoteMedia) {
+    if (hydrateRemoteMedia) {
       hydrateRemoteMedia().catch(() => {});
     }
   }, [nodes.length, hydrateRemoteMedia]);
@@ -228,9 +229,12 @@ export default function LedgerScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (syncPendingReports) {
+      await syncPendingReports().catch(() => {});
+    }
     if (hydrateRemoteMedia) {
       await hydrateRemoteMedia().catch(() => {});
-    } else {
+    } else if (!syncPendingReports) {
       await new Promise(resolve => setTimeout(resolve, 500));
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

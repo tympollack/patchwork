@@ -23,6 +23,14 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('../src/store/useSettingsStore', () => ({
   useSettingsStore: () => ({ apiBase: 'http://localhost:3000', hapticsEnabled: false, cameraQuality: 0.8 }),
 }));
+const mockRecordUploadedCapture = jest.fn().mockResolvedValue(undefined);
+jest.mock('../src/store/useNodeStore', () => ({
+  useNodeStore: {
+    getState: () => ({
+      recordUploadedCapture: mockRecordUploadedCapture,
+    }),
+  },
+}));
 jest.mock('../src/store/useAuthStore', () => ({
   useAuthStore: {
     getState: () => ({

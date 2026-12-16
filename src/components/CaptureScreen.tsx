@@ -7,6 +7,7 @@ import { StyleSheet, Text, View, Alert, TouchableOpacity, Image, Platform } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { useNodeStore } from '../store/useNodeStore';
 import HudCard from './ui/HudCard';
 import HudButton from './ui/HudButton';
 import StatusPill from './ui/StatusPill';
@@ -281,11 +282,18 @@ export default function CaptureScreen() {
     setPreviewUri(uri);
     startUploadTimer();
     let presigned_url: string;
+    let upload_id: string;
+    let object_key: string;
     let requiredHeaders: Record<string, string> | undefined;
     try {
       const session = useAuthStore.getState().session;
       const token = session?.access_token ?? null;
-      ({ presigned_url, required_headers: requiredHeaders } = await requestPresignedUrl(apiBase, { latitude, longitude }, token));
+      ({
+        presigned_url,
+        upload_id,
+        object_key,
+        required_headers: requiredHeaders,
+      } = await requestPresignedUrl(apiBase, { latitude, longitude }, token));
     } catch (netError) {
       const msg = netError instanceof Error ? netError.message : 'Network unavailable';
       console.error(`[S3_DIAG] handleUpload presigned URL failed: ${msg}`);
@@ -309,6 +317,18 @@ export default function CaptureScreen() {
       setNetworkError(msg);
       setPhase('idle');
       return;
+    }
+    try {
+      await useNodeStore.getState().recordUploadedCapture?.({
+        id: upload_id,
+        lat: latitude ?? 0,
+        long: longitude ?? 0,
+        imageKey: object_key,
+        status: 'awaiting_verification',
+        syncStatus: 'synced',
+      });
+    } catch (storeError) {
+      console.warn('[S3_DIAG] unable to persist uploaded capture to local ledger:', storeError);
     }
     stopUploadTimer();
     pendingPhotoRef.current = null;

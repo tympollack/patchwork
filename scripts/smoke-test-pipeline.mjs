@@ -352,7 +352,12 @@ async function main() {
     while (Date.now() < deadline) {
       attempts += 1;
       const nodesRes = await fetch(
-        `${workerUrl}/api/nodes?min_lat=39.04&min_lng=-84.20&max_lat=39.06&max_lng=-84.18`
+        `${workerUrl}/api/nodes?min_lat=39.04&min_lng=-84.20&max_lat=39.06&max_lng=-84.18`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
       );
       if (nodesRes.ok) {
         const nodesJson = await nodesRes.json();
