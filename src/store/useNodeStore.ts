@@ -3,6 +3,7 @@ import Node from '../db/models/Node';
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useSettingsStore } from './useSettingsStore';
+import { fetchRemoteNodeMedia, mergeRemoteNodeMedia, preserveExistingMedia } from '../utils/nodeMedia';
 
 interface NodeData {
   id: string;
@@ -12,6 +13,9 @@ interface NodeData {
   status: string;
   syncStatus: string;
   description?: string | null;
+  imageKey?: string | null;
+  imageUrl?: string | null;
+  thumbnailUrl?: string | null;
 }
 
 interface State {
@@ -20,12 +24,13 @@ interface State {
   updateNodeDescription: (id: string, description: string) => Promise<void>;
   markSynced: (id: string) => Promise<void>;
   syncPendingReports: (apiBase?: string, authToken?: string) => Promise<number>;
+  hydrateRemoteMedia: (apiBase?: string) => Promise<void>;
   setNodes: (nodes: NodeData[]) => void;
 }
 
 export const useNodeStore = create<State>((set, get) => ({
   nodes: [],
-  setNodes: (nodes) => set({ nodes }),
+  setNodes: (nodes) => set((state) => ({ nodes: preserveExistingMedia(nodes, state.nodes) })),
   addQuickReport: async (lat, long) => {
     let createdNodeId: string | null = null;
     await database.write(async () => {
@@ -107,6 +112,19 @@ export const useNodeStore = create<State>((set, get) => ({
     } catch (e) {
       console.warn('syncPendingReports error:', e);
       return 0;
+    }
+  },
+  hydrateRemoteMedia: async (apiBase?: string) => {
+    try {
+      const current = get().nodes;
+      if (!current.length) return;
+      const base = (apiBase || useSettingsStore.getState().apiBase || '').trim();
+      if (!base) return;
+      const remoteNodes = await fetchRemoteNodeMedia(current, base);
+      if (!remoteNodes.length) return;
+      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteNodes) }));
+    } catch {
+      // Offline or unavailable; keep local/map fallback
     }
   },
 }));

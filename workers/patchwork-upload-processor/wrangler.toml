@@ -12,7 +12,7 @@ R2_BUCKET_NAME = "patchwork-ports-stag"
 WEBHOOK_URL = "" # Webhook target for critter bounties (e.g. https://api.patchwork.org/webhook/critter-bounty)
 ALLOWED_ORIGINS = "https://patchwork-stag.sunshade.icu,https://patchwork.sunshade.icu,https://patchwork.pages.dev,http://localhost:3000,http://localhost:8081" # Restricted origins for verifier clients
 REQUIRE_HARDWARE_ATTESTATION = "false" # Set "true" to require valid x-device-attestation header on upload requests
-R2_PUBLIC_BASE_URL = "" # Public R2 custom domain (e.g. https://ports-stag.patchwork.sunshade.icu) for edge image transforms (PTW-10)
+R2_PUBLIC_BASE_URL = "https://ports-stag.patchwork.sunshade.icu" # Public R2 custom domain for edge image transforms (PTW-10)
 IMAGE_TRANSFORM_ENABLED = "true"
 
 # R2 bucket bindings
@@ -62,7 +62,7 @@ R2_BUCKET_NAME = "patchwork-ports-prod-stag"
 WEBHOOK_URL = ""
 ALLOWED_ORIGINS = "https://patchwork.sunshade.icu,https://patchwork.pages.dev"
 REQUIRE_HARDWARE_ATTESTATION = "false"
-R2_PUBLIC_BASE_URL = "" # Public R2 custom domain (e.g. https://ports.patchwork.sunshade.icu) for edge image transforms (PTW-10)
+R2_PUBLIC_BASE_URL = "https://ports.patchwork.sunshade.icu" # Public R2 custom domain for edge image transforms (PTW-10)
 IMAGE_TRANSFORM_ENABLED = "true"
 
 [[env.production.r2_buckets]]

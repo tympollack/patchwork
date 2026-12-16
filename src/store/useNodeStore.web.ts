@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useAuthStore } from './useAuthStore';
 import { useSettingsStore } from './useSettingsStore';
+import { fetchRemoteNodeMedia, mergeRemoteNodeMedia, preserveExistingMedia } from '../utils/nodeMedia';
 
 interface NodeData {
   id: string;
@@ -11,6 +12,9 @@ interface NodeData {
   status: string;
   syncStatus: string;
   description?: string | null;
+  imageKey?: string | null;
+  imageUrl?: string | null;
+  thumbnailUrl?: string | null;
 }
 
 interface StoredNode extends NodeData {
@@ -24,6 +28,7 @@ interface State {
   updateNodeDescription: (id: string, description: string) => Promise<void>;
   markSynced: (id: string) => Promise<void>;
   syncPendingReports: (apiBase?: string, authToken?: string) => Promise<number>;
+  hydrateRemoteMedia: (apiBase?: string) => Promise<void>;
   setNodes: (nodes: NodeData[]) => void;
 }
 
@@ -139,6 +144,9 @@ function toPublicNode(record: StoredNode): NodeData {
     status: record.status,
     syncStatus: record.syncStatus,
     description: record.description,
+    imageKey: record.imageKey ?? null,
+    imageUrl: record.imageUrl ?? null,
+    thumbnailUrl: record.thumbnailUrl ?? null,
   };
 }
 
@@ -191,7 +199,7 @@ async function refreshNodes(ownerId: string, setNodes: (nodes: NodeData[]) => vo
 
 export const useNodeStore = create<State>((set, get) => ({
   nodes: [],
-  setNodes: (nodes) => set({ nodes }),
+  setNodes: (nodes) => set((state) => ({ nodes: preserveExistingMedia(nodes, state.nodes) })),
 
   addQuickReport: async (lat, long) => {
     const ownerId = requireOwnerId();
@@ -290,6 +298,20 @@ export const useNodeStore = create<State>((set, get) => ({
     } catch (error) {
       console.warn('syncPendingReports error:', error);
       return 0;
+    }
+  },
+
+  hydrateRemoteMedia: async (apiBase?: string) => {
+    try {
+      const current = get().nodes;
+      if (!current.length) return;
+      const base = (apiBase || useSettingsStore.getState().apiBase || '').trim();
+      if (!base) return;
+      const remoteNodes = await fetchRemoteNodeMedia(current, base);
+      if (!remoteNodes.length) return;
+      set((state) => ({ nodes: mergeRemoteNodeMedia(state.nodes, remoteNodes) }));
+    } catch {
+      // Offline or unavailable; keep local/map fallback
     }
   },
 }));

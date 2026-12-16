@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ScrollView,
   RefreshControl,
@@ -136,6 +136,7 @@ const LedgerItem = ({ item, isExpanded, onToggle, onUpdateDescription }: any) =>
             {/* RIGHT: map thumbnail — width:'45%' keeps it flex-relative, never rigid px */}
             <View testID="map-container" style={styles.mapContainer}>
               <Image
+                testID="ledger-item-thumbnail"
                 source={{ uri: resolvedThumbnailUri }}
                 style={styles.thumbnail}
                 resizeMode="cover"
@@ -168,6 +169,13 @@ export default function LedgerScreen() {
   const nodes = useNodeStore((s) => s.nodes);
   const insets = useSafeAreaInsets();
   const updateDescription = useNodeStore((s) => s.updateNodeDescription);
+  const hydrateRemoteMedia = useNodeStore((s) => s.hydrateRemoteMedia);
+
+  useEffect(() => {
+    if (nodes.length > 0 && hydrateRemoteMedia) {
+      hydrateRemoteMedia().catch(() => {});
+    }
+  }, [nodes.length, hydrateRemoteMedia]);
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
@@ -198,7 +206,11 @@ export default function LedgerScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await new Promise(resolve => setTimeout(resolve, 500));
+    if (hydrateRemoteMedia) {
+      await hydrateRemoteMedia().catch(() => {});
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setRefreshing(false);
   };
