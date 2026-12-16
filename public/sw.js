@@ -35,7 +35,8 @@ function cachePut(cacheName, request, response) {
 function networkFirstNavigation(request) {
   return fetch(request)
     .then((response) => {
-      if (response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && contentType.includes('text/html')) {
         cachePut(CACHE_VERSION, '/index.html', response.clone());
       }
       return response;
@@ -80,7 +81,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  if (url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith('/api/') || url.pathname === '/health.json' || url.pathname === '/version.json')
+  ) {
     return;
   }
 
