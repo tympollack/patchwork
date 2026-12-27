@@ -32,6 +32,8 @@ interface NodeData {
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
   sha256Hash?: string | null;
+  confirmationCount?: number;
+  bountyCleared?: boolean;
 }
 
 interface StoredNode extends NodeData {
@@ -167,6 +169,8 @@ function toPublicNode(record: StoredNode): NodeData {
     imageUrl: record.imageUrl ?? null,
     thumbnailUrl: record.thumbnailUrl ?? null,
     sha256Hash: record.sha256Hash ?? null,
+    confirmationCount: record.confirmationCount,
+    bountyCleared: record.bountyCleared,
   };
 }
 
@@ -218,6 +222,14 @@ async function upsertRemoteNodesInDb(
       const nextImageUrl = remote.image_url ?? existing.imageUrl ?? null;
       const nextThumbnailUrl = remote.thumbnail_url ?? existing.thumbnailUrl ?? null;
       const nextSha256 = remote.sha256_hash ?? existing.sha256Hash ?? null;
+      const nextConfirmationCount =
+        typeof remote.confirmation_count === 'number'
+          ? remote.confirmation_count
+          : existing.confirmationCount;
+      const nextBountyCleared =
+        typeof remote.bounty_cleared === 'boolean'
+          ? remote.bounty_cleared
+          : existing.bountyCleared;
 
       return {
         ...existing,
@@ -227,6 +239,8 @@ async function upsertRemoteNodesInDb(
         imageUrl: nextImageUrl,
         thumbnailUrl: nextThumbnailUrl,
         sha256Hash: nextSha256,
+        ...(nextConfirmationCount !== undefined ? { confirmationCount: nextConfirmationCount } : {}),
+        ...(nextBountyCleared !== undefined ? { bountyCleared: nextBountyCleared } : {}),
       };
     };
 
@@ -247,7 +261,9 @@ async function upsertRemoteNodesInDb(
           next.imageKey !== existing.imageKey ||
           next.imageUrl !== existing.imageUrl ||
           next.thumbnailUrl !== existing.thumbnailUrl ||
-          next.sha256Hash !== existing.sha256Hash
+          next.sha256Hash !== existing.sha256Hash ||
+          next.confirmationCount !== existing.confirmationCount ||
+          next.bountyCleared !== existing.bountyCleared
         ) {
           await requestPromise(store.put(next));
           mutated = true;
@@ -266,6 +282,12 @@ async function upsertRemoteNodesInDb(
           imageUrl: remote.image_url ?? null,
           thumbnailUrl: remote.thumbnail_url ?? null,
           sha256Hash: remote.sha256_hash ?? null,
+          ...(typeof remote.confirmation_count === 'number'
+            ? { confirmationCount: remote.confirmation_count }
+            : {}),
+          ...(typeof remote.bounty_cleared === 'boolean'
+            ? { bountyCleared: remote.bounty_cleared }
+            : {}),
         };
         await requestPromise(store.put(record));
         mutated = true;
@@ -286,7 +308,9 @@ async function upsertRemoteNodesInDb(
         next.imageKey !== existing.imageKey ||
         next.imageUrl !== existing.imageUrl ||
         next.thumbnailUrl !== existing.thumbnailUrl ||
-        next.sha256Hash !== existing.sha256Hash
+        next.sha256Hash !== existing.sha256Hash ||
+        next.confirmationCount !== existing.confirmationCount ||
+        next.bountyCleared !== existing.bountyCleared
       ) {
         await requestPromise(store.put(next));
         mutated = true;

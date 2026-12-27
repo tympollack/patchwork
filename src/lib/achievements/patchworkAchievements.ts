@@ -73,9 +73,14 @@ export interface SanitizedMilestoneNodeInput {
   status: string;
   syncStatus?: string;
   confirmationCount?: number;
-  bountyTriggered?: boolean;
   bountyCleared?: boolean;
   h3Res8?: string | null;
+}
+
+export interface ServerMilestoneCounts {
+  verifiedReports: number;
+  corroborations: number;
+  staleBountiesCleared: number;
 }
 
 export const PATCHWORK_APP_ID = 'patchwork';
@@ -368,24 +373,32 @@ function clampRatio(value: number): number {
  * `AchievementEvaluator` under the hood so criteria evaluation stays canonical.
  */
 export function computePatchworkBadgeSummary(
-  nodes: readonly SanitizedMilestoneNodeInput[]
+  nodes: readonly SanitizedMilestoneNodeInput[],
+  serverCounts?: ServerMilestoneCounts | null
 ): PatchworkBadgeSummary {
   let verifiedReports = 0;
   let corroborations = 0;
   let staleBountiesCleared = 0;
 
-  for (const node of nodes) {
-    if (node.status === 'verified') {
-      verifiedReports += 1;
-      if (node.bountyCleared || node.bountyTriggered) {
-        staleBountiesCleared += 1;
+  if (serverCounts) {
+    verifiedReports = Math.max(0, Math.floor(serverCounts.verifiedReports));
+    corroborations = Math.max(0, Math.floor(serverCounts.corroborations));
+    staleBountiesCleared = Math.max(0, Math.floor(serverCounts.staleBountiesCleared));
+  } else {
+    for (const node of nodes) {
+      if (node.status === 'verified') {
+        verifiedReports += 1;
+        // Count only explicit server-recorded bounty clears — never mere dispatches.
+        if (node.bountyCleared === true) {
+          staleBountiesCleared += 1;
+        }
       }
+      const confirmations =
+        typeof node.confirmationCount === 'number' && Number.isFinite(node.confirmationCount)
+          ? Math.max(0, Math.floor(node.confirmationCount))
+          : 0;
+      corroborations += confirmations;
     }
-    const confirmations =
-      typeof node.confirmationCount === 'number' && Number.isFinite(node.confirmationCount)
-        ? Math.max(0, Math.floor(node.confirmationCount))
-        : 0;
-    corroborations += confirmations;
   }
 
   const evaluator = new AchievementEvaluator(PATCHWORK_CIVIC_ACHIEVEMENTS);

@@ -6,11 +6,13 @@ import {
   computePatchworkBadgeSummary,
   type PatchworkTrackProgress,
   type SanitizedMilestoneNodeInput,
+  type ServerMilestoneCounts,
 } from '../../lib/achievements/patchworkAchievements';
 import { canopyTokens } from '../../theme/tokens';
 
 export interface CivicMilestonePanelProps {
   nodes: readonly SanitizedMilestoneNodeInput[];
+  serverCounts?: ServerMilestoneCounts | null;
   initialExpanded?: boolean;
   testID?: string;
 }
@@ -81,6 +83,7 @@ function SegmentedTrackBar({ track }: { track: PatchworkTrackProgress }) {
  */
 export function CivicMilestonePanel({
   nodes,
+  serverCounts = null,
   initialExpanded = false,
   testID = 'civic-milestone-panel',
 }: CivicMilestonePanelProps) {
@@ -94,12 +97,12 @@ export function CivicMilestonePanel({
           status: node.status,
           syncStatus: node.syncStatus,
           confirmationCount: node.confirmationCount,
-          bountyTriggered: node.bountyTriggered,
           bountyCleared: node.bountyCleared,
           h3Res8: node.h3Res8 ?? null,
-        }))
+        })),
+        serverCounts
       ),
-    [nodes]
+    [nodes, serverCounts]
   );
 
   const leadUpNext = summary.upNextMilestones[0] ?? null;
