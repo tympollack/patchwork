@@ -5,6 +5,8 @@ import RootNavigator from './src/navigation/RootNavigator';
 import { getSupabaseConfig, migrateLegacyWebSession, supabase } from './src/lib/supabase';
 import type { Session } from '@supabase/supabase-js';
 import { useAuthStore } from './src/store/useAuthStore';
+import { useNodeStore } from './src/store/useNodeStore';
+import { isLocalMockMode, MOCK_PATCHWORK_NODES } from './src/lib/mock/patchworkFixtures';
 import { PatchworkTelemetryProvider } from './src/services/telemetry';
 
 function isLocalUiAuditBypass(): boolean {
@@ -38,11 +40,27 @@ export default function App() {
   const setInitializing = useAuthStore((s) => s.setInitializing);
 
   useEffect(() => {
-    // Local audit builds need deterministic access to the authenticated shell.
-    // The bypass is doubly guarded by an explicit compile-time flag and a
-    // localhost hostname check, so it cannot activate on deployed hostnames.
-    if (isLocalUiAuditBypass()) {
+    // Local audit & mock sandbox builds need deterministic access to the authenticated shell.
+    // Both bypasses are doubly guarded by an explicit compile-time flag and a
+    // localhost hostname check, so they cannot activate on deployed hostnames.
+    if (isLocalUiAuditBypass() || isLocalMockMode()) {
       setSession(localAuditSession());
+      if (isLocalMockMode()) {
+        useNodeStore.getState().setNodes(
+          MOCK_PATCHWORK_NODES.map((n) => ({
+            id: n.id,
+            lat: n.lat,
+            long: n.lng,
+            timestamp: n.timestamp,
+            status: n.ledgerStatus,
+            syncStatus: n.syncStatus,
+            description: n.description,
+            imageKey: n.r2ObjectKey,
+            thumbnailUrl: n.thumbnailUrl,
+            sha256Hash: n.sha256Attestation,
+          }))
+        );
+      }
       setInitializing(false);
       return;
     }

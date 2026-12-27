@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useAuthStore } from './useAuthStore';
 import { useSettingsStore } from './useSettingsStore';
+import { isLocalMockMode } from '../lib/mock/patchworkFixtures';
 import {
   fetchOwnedRemoteNodes,
   fetchRemoteNodeMedia,
@@ -286,6 +287,10 @@ export function useNodeSubscription() {
   useEffect(() => {
     if (!userId) {
       setNodes([]);
+      return undefined;
+    }
+
+    if (isLocalMockMode()) {
       return undefined;
     }
 

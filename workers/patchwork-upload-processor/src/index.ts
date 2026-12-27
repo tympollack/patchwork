@@ -58,6 +58,12 @@ export interface Env {
   CRON_SECRET?: string;
   /** Critter bounty webhook target URL */
   WEBHOOK_URL?: string;
+  /** Hub Bounty Engine webhook target URL (server-side only) */
+  HUB_BOUNTY_URL?: string;
+  /** Hub Bounty Engine HMAC signing secret (wrangler secret put HUB_BOUNTY_WEBHOOK_SECRET) */
+  HUB_BOUNTY_WEBHOOK_SECRET?: string;
+  /** Shared SunShade HMAC webhook secret (wrangler secret put SUNSHADE_HMAC_SECRET) */
+  SUNSHADE_HMAC_SECRET?: string;
   /** Allowed CORS origins for web clients (e.g. "https://patchwork.app,http://localhost:8081" or "*") */
   ALLOWED_ORIGINS?: string;
   /** Whether hardware attestation is strictly enforced ("true" or undefined/false) */
@@ -130,6 +136,8 @@ export function getCorsHeaders(request: Request, env: Env): Record<string, strin
     const defaultOrigins = [
       'https://patchwork-stag.sunshade.icu',
       'https://patchwork.sunshade.icu',
+      'https://patch-stag.sunshade.icu',
+      'https://patch.sunshade.icu',
       'https://patchwork.pages.dev',
       'http://localhost:3000',
       'http://localhost:8081',
@@ -217,9 +225,11 @@ async function fetchNode(
   status: string;
   latitude?: number | null;
   longitude?: number | null;
+  image_key?: string | null;
+  sha256_hash?: string | null;
 } | null> {
   try {
-    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}&select=node_id,user_id,status,latitude,longitude`;
+    const url = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}&select=node_id,user_id,status,latitude,longitude,image_key,sha256_hash`;
     const res = await fetch(url, {
       headers: {
         apikey: env.SUPABASE_SERVICE_KEY,
@@ -236,6 +246,8 @@ async function fetchNode(
       status: string;
       latitude?: number | null;
       longitude?: number | null;
+      image_key?: string | null;
+      sha256_hash?: string | null;
     }>;
     return rows?.[0] || null;
   } catch {
@@ -253,9 +265,21 @@ async function createPendingNode(
   latitude: number,
   longitude: number,
   syncStatus: string = 'pending_sync',
-  allowOverwrite: boolean = false
+  allowOverwrite: boolean = false,
+  expectedSha256: string | null = null
 ): Promise<void> {
   const url = `${env.SUPABASE_URL}/rest/v1/nodes?on_conflict=node_id`;
+  const payload: Record<string, unknown> = {
+    node_id: uploadId,
+    user_id: userId,
+    latitude,
+    longitude,
+    status: 'pending',
+    sync_status: syncStatus,
+  };
+  if (expectedSha256) {
+    payload.sha256_hash = expectedSha256;
+  }
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -266,14 +290,7 @@ async function createPendingNode(
       'Accept-Profile': 'patchwork',
       'Content-Profile': 'patchwork',
     },
-    body: JSON.stringify({
-      node_id: uploadId,
-      user_id: userId,
-      latitude,
-      longitude,
-      status: 'pending',
-      sync_status: syncStatus,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!res.ok) {
@@ -330,7 +347,9 @@ async function upsertNode(
 // Lifecycle Actions: Cron Triggers (7-day bounty & 28-day archive)
 // ---------------------------------------------------------------------------
 export { executeBountyTrigger, executeArchiveNodes } from './cron';
+export { emitPatchworkBountyEvent, buildBountyIdempotencyKey } from './hubBountyClient';
 import { executeBountyTrigger, executeArchiveNodes } from './cron';
+import { emitPatchworkBountyEvent } from './hubBountyClient';
 
 // ---------------------------------------------------------------------------
 // Worker Default Export
@@ -728,8 +747,12 @@ export default {
       }
     }
 
-    // POST /api/ports/request-upload (and legacy alias POST /api/storage/request-upload)
-    if (url.pathname === '/api/ports/request-upload' || url.pathname === '/api/storage/request-upload') {
+    // POST /api/ports/request-upload (plus /api/v1/uploads/presign and legacy alias POST /api/storage/request-upload)
+    if (
+      url.pathname === '/api/ports/request-upload' ||
+      url.pathname === '/api/v1/uploads/presign' ||
+      url.pathname === '/api/storage/request-upload'
+    ) {
       if (request.method !== 'POST') {
         return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
       }
@@ -787,8 +810,25 @@ export default {
       }
       const lat = typeof bodyPayload?.latitude === 'number' ? bodyPayload.latitude : null;
       const lng = typeof bodyPayload?.longitude === 'number' ? bodyPayload.longitude : null;
+      const isV1Presign = url.pathname === '/api/v1/uploads/presign';
+      const rawExpectedHash = typeof bodyPayload?.sha256_hash === 'string' ? bodyPayload.sha256_hash.trim().toLowerCase() : '';
+      if (isV1Presign && !/^[a-f0-9]{64}$/.test(rawExpectedHash)) {
+        return Response.json(
+          { error: 'A valid 64-character hex sha256_hash is required for /api/v1/uploads/presign.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
       // Always register the issued upload as a pending node in Supabase
-      await createPendingNode(env, uploadId, user.id, lat ?? 0, lng ?? 0);
+      await createPendingNode(
+        env,
+        uploadId,
+        user.id,
+        lat ?? 0,
+        lng ?? 0,
+        'pending_sync',
+        false,
+        rawExpectedHash || null
+      );
 
       try {
         const s3 = new S3Client({
@@ -852,6 +892,172 @@ export default {
           { status: 500, headers: corsHeaders }
         );
       }
+    }
+
+    // POST /api/v1/nodes/commit — verify uploaded R2 object SHA-256 digest before promotion
+    if (url.pathname === '/api/v1/nodes/commit') {
+      if (request.method !== 'POST') {
+        return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders });
+      }
+
+      const authHeader = request.headers.get('authorization');
+      if (!authHeader?.startsWith('Bearer ')) {
+        return Response.json(
+          { error: 'Missing or malformed Authorization header.' },
+          { status: 401, headers: corsHeaders }
+        );
+      }
+
+      const user = await verifySupabaseToken(env, authHeader.slice(7));
+      if (!user) {
+        return Response.json(
+          { error: 'Invalid or expired token.' },
+          { status: 401, headers: corsHeaders }
+        );
+      }
+
+      const body = (await request.json().catch(() => null)) as {
+        upload_id?: string;
+        object_key?: string;
+        sha256_hash?: string;
+        latitude?: number;
+        longitude?: number;
+      } | null;
+
+      const objectKey = typeof body?.object_key === 'string' ? body.object_key.trim() : '';
+      const keyUploadId = extractUploadId(objectKey);
+      const requestedUploadId = typeof body?.upload_id === 'string' ? body.upload_id.trim() : keyUploadId || '';
+      const expectedHash = typeof body?.sha256_hash === 'string' ? body.sha256_hash.trim().toLowerCase() : '';
+
+      if (!requestedUploadId || !objectKey || !keyUploadId || requestedUploadId !== keyUploadId) {
+        return Response.json(
+          { error: 'Valid upload_id matching object_key (ports/<upload_id>.jpg) is required.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      if (expectedHash && !/^[a-f0-9]{64}$/.test(expectedHash)) {
+        return Response.json(
+          { error: 'sha256_hash must be a valid 64-character hexadecimal digest.' },
+          { status: 400, headers: corsHeaders }
+        );
+      }
+
+      const uploadId = keyUploadId;
+      const existing = await fetchNode(env, uploadId);
+      if (!existing) {
+        return Response.json(
+          { error: 'No registered upload record found for this upload_id.' },
+          { status: 404, headers: corsHeaders }
+        );
+      }
+      if (!existing.user_id || existing.user_id !== user.id) {
+        return Response.json(
+          { error: 'Cannot commit upload that is ownerless or owned by another verifier.' },
+          { status: 403, headers: corsHeaders }
+        );
+      }
+
+      const MAX_BYTES = 25 * 1024 * 1024;
+      const stagingObj = await env.R2_STAGING.get(objectKey);
+      if (!stagingObj) {
+        // Idempotent handling: queue consumer may have already promoted & deleted staging object.
+        if (existing.image_key && existing.sha256_hash && /^[a-f0-9]{64}$/i.test(existing.sha256_hash)) {
+          const persistedHash = existing.sha256_hash.toLowerCase();
+          if (expectedHash && persistedHash !== expectedHash) {
+            return Response.json(
+              {
+                error: 'SHA-256 attestation digest mismatch against promoted record.',
+                expected: expectedHash,
+                actual: persistedHash,
+              },
+              { status: 422, headers: corsHeaders }
+            );
+          }
+          const pLat = typeof body?.latitude === 'number' ? body.latitude : existing.latitude ?? 0;
+          const pLng = typeof body?.longitude === 'number' ? body.longitude : existing.longitude ?? 0;
+          const pH3 = pLat !== 0 || pLng !== 0 ? latLngToCell(pLat, pLng, 8) : null;
+          return Response.json(
+            {
+              ok: true,
+              already_promoted: true,
+              upload_id: uploadId,
+              object_key: existing.image_key,
+              sha256_hash: persistedHash,
+              h3_res8: pH3,
+            },
+            { status: 200, headers: corsHeaders }
+          );
+        }
+        return Response.json(
+          { error: 'Uploaded object not found in staging bucket.' },
+          { status: 404, headers: corsHeaders }
+        );
+      }
+
+      // Guard against oversized uploads BEFORE reading object bytes into memory.
+      if (typeof stagingObj.size === 'number' && stagingObj.size > MAX_BYTES) {
+        await env.R2_STAGING.delete(objectKey);
+        return Response.json(
+          { error: `Upload exceeds maximum allowed size (${MAX_BYTES} bytes).` },
+          { status: 413, headers: corsHeaders }
+        );
+      }
+
+      const buffer = await stagingObj.arrayBuffer();
+      if (buffer.byteLength > MAX_BYTES) {
+        await env.R2_STAGING.delete(objectKey);
+        return Response.json(
+          { error: `Upload exceeds maximum allowed size (${MAX_BYTES} bytes).` },
+          { status: 413, headers: corsHeaders }
+        );
+      }
+      const actualHash = await sha256Hex(buffer);
+
+      const requiredDigest =
+        expectedHash ||
+        (existing.status === 'pending' && existing.sha256_hash && /^[a-f0-9]{64}$/i.test(existing.sha256_hash)
+          ? existing.sha256_hash.toLowerCase()
+          : '');
+
+      if (requiredDigest && actualHash !== requiredDigest) {
+        await env.R2_STAGING.delete(objectKey);
+        return Response.json(
+          {
+            error: 'SHA-256 attestation digest mismatch; unverified object purged.',
+            expected: requiredDigest,
+            actual: actualHash,
+          },
+          { status: 422, headers: corsHeaders }
+        );
+      }
+
+      const lat = typeof body?.latitude === 'number' ? body.latitude : existing?.latitude ?? 0;
+      const lng = typeof body?.longitude === 'number' ? body.longitude : existing?.longitude ?? 0;
+      const h3Cell = lat !== 0 || lng !== 0 ? latLngToCell(lat, lng, 8) : null;
+
+      await emitPatchworkBountyEvent(
+        {
+          userId: user.id,
+          eventType: 'PATCHWORK_NODE_LOGGED',
+          nodeId: uploadId,
+          sha256Hash: actualHash,
+          h3Cell,
+        },
+        env
+      ).catch((err) => {
+        console.warn('[BOUNTY] Non-blocking emit failure on commit:', err);
+      });
+
+      return Response.json(
+        {
+          ok: true,
+          upload_id: uploadId,
+          object_key: objectKey,
+          sha256_hash: actualHash,
+          h3_res8: h3Cell,
+        },
+        { status: 200, headers: corsHeaders }
+      );
     }
 
     // POST /api/links/shorten — Same-origin proxy to SunShade Links API (avoids browser CORS preflight)
@@ -971,11 +1177,18 @@ export default {
         const stagingObj = await env.R2_STAGING.get(key);
         if (!stagingObj) throw new Error(`Object not found in staging: ${key}`);
 
+        // Defensive guard: Maximum upload size (25 MB) checked BEFORE buffering into memory
+        const MAX_BYTES = 25 * 1024 * 1024;
+        if (typeof stagingObj.size === 'number' && stagingObj.size > MAX_BYTES) {
+          console.warn(`[WORKER] Upload ${uploadId} exceeds max size limit (${stagingObj.size} bytes). Rejecting.`);
+          await env.R2_STAGING.delete(key);
+          message.ack();
+          continue;
+        }
+
         const buffer = await stagingObj.arrayBuffer();
         console.log(`[WORKER] Fetched ${buffer.byteLength} bytes from staging`);
 
-        // Defensive guard: Maximum upload size (25 MB)
-        const MAX_BYTES = 25 * 1024 * 1024;
         if (buffer.byteLength > MAX_BYTES) {
           console.warn(`[WORKER] Upload ${uploadId} exceeds max size limit (${buffer.byteLength} bytes). Rejecting.`);
           await env.R2_STAGING.delete(key);
@@ -1006,9 +1219,23 @@ export default {
         const isResolved = existingNode.status === 'verified' || existingNode.status === 'archived';
         const targetStatus = isResolved ? existingNode.status : 'awaiting_verification';
 
-        // 3. Compute SHA-256
+        // 3. Compute SHA-256 and enforce expected digest registered by /api/v1/uploads/presign
         const sha256 = await sha256Hex(buffer);
         console.log(`[WORKER] SHA-256: ${sha256}`);
+
+        if (
+          existingNode.status === 'pending' &&
+          existingNode.sha256_hash &&
+          /^[a-f0-9]{64}$/i.test(existingNode.sha256_hash) &&
+          sha256 !== existingNode.sha256_hash.toLowerCase()
+        ) {
+          console.warn(
+            `[WORKER] SHA-256 mismatch for ${uploadId}: expected ${existingNode.sha256_hash}, got ${sha256}. Purging staging object.`
+          );
+          await env.R2_STAGING.delete(key);
+          message.ack();
+          continue;
+        }
 
         // 4. Copy to production bucket
         const prodKey = `ports/prod/${uploadId}.jpg`;
@@ -1027,6 +1254,22 @@ export default {
         // 6. Upsert into patchwork.nodes (without reverting verified/archived status)
         await upsertNode(env, uploadId, prodKey, h3Index, sha256, targetStatus, lat, lng);
         console.log(`[WORKER] Supabase node upserted for uploadId: ${uploadId} with status: ${targetStatus}`);
+
+        // 6b. Non-blocking Hub Bounty Engine webhook (never blocks R2 ingestion)
+        if (existingNode.user_id && env.HUB_BOUNTY_URL) {
+          await emitPatchworkBountyEvent(
+            {
+              userId: existingNode.user_id,
+              eventType: targetStatus === 'verified' ? 'PATCHWORK_NODE_VERIFIED' : 'PATCHWORK_NODE_LOGGED',
+              nodeId: uploadId,
+              sha256Hash: sha256,
+              h3Cell: hasValidCoords ? latLngToCell(lat, lng, 8) : null,
+            },
+            env
+          ).catch((err) => {
+            console.warn(`[BOUNTY] Non-blocking webhook error for ${uploadId}:`, err);
+          });
+        }
 
         // 7. Delete staging object
         await env.R2_STAGING.delete(key);

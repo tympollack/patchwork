@@ -22,6 +22,7 @@ import HudButton from './ui/HudButton';
 import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill';
 import { getTransformedImageUrl } from '../utils/imageTransform';
 import { createNodeShortlink } from '../services/shortlinks';
+import ExportDossierModal from './ledger/ExportDossierModal';
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -202,6 +203,7 @@ export default function LedgerScreen() {
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [exportModalVisible, setExportModalVisible] = useState(false);
   const [selectedFilters, setSelectedFilters] = useState<string[]>([...ALL_STATUSES]);
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -262,14 +264,25 @@ export default function LedgerScreen() {
           <Text style={styles.title}>PATCHWORK // NODE LEDGER</Text>
           <Text style={styles.subtitle}>VERIFIER: ACTIVE</Text>
         </View>
-        <HudButton
-          label={`FILTER ${selectedFilters.length < ALL_STATUSES.length ? `[${selectedFilters.length}]` : ''}`}
-          tone="ghost"
-          size="sm"
-          onPress={() => setFilterModalVisible(true)}
-          style={styles.filterBtn}
-          textStyle={styles.filterBtnText}
-        />
+        <View style={styles.headerActions}>
+          <HudButton
+            testID="ledger-export-dossier-btn"
+            label="EXPORT"
+            tone="ghost"
+            size="sm"
+            onPress={() => setExportModalVisible(true)}
+            style={styles.filterBtn}
+            textStyle={styles.filterBtnText}
+          />
+          <HudButton
+            label={`FILTER ${selectedFilters.length < ALL_STATUSES.length ? `[${selectedFilters.length}]` : ''}`}
+            tone="ghost"
+            size="sm"
+            onPress={() => setFilterModalVisible(true)}
+            style={styles.filterBtn}
+            textStyle={styles.filterBtnText}
+          />
+        </View>
       </View>
 
       <View style={styles.statsRow}>
@@ -361,6 +374,20 @@ export default function LedgerScreen() {
           })}
         </View>
       </ModalShell>
+
+      <ExportDossierModal
+        isOpen={exportModalVisible}
+        onClose={() => setExportModalVisible(false)}
+        nodes={filtered.map((n: any) => ({
+          node_id: n.id,
+          lat: n.lat,
+          lng: n.long,
+          status: n.status,
+          sha256_hash: n.sha256Hash ?? null,
+          first_reported_at: n.timestamp ? new Date(n.timestamp).toISOString() : '',
+          confirmation_count: typeof n.confirmationCount === 'number' ? n.confirmationCount : undefined,
+        }))}
+      />
     </View>
   );
 }
@@ -377,7 +404,8 @@ const styles = StyleSheet.create({
   },
   title: { fontFamily: 'monospace', fontSize: 11, color: '#00FFFF', letterSpacing: 1 },
   subtitle: { fontFamily: 'monospace', fontSize: 9, color: '#6495ED', marginTop: 2 },
-  filterBtn: { minWidth: 88 },
+  headerActions: { flexDirection: 'row', gap: 6 },
+  filterBtn: { minWidth: 76 },
   filterBtnText: { fontFamily: 'monospace', fontSize: 9, color: '#6495ED', letterSpacing: 1 },
 
   statsRow: {
