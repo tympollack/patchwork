@@ -221,6 +221,7 @@ export default function LedgerScreen() {
   };
 
   const closeFilterModal = useCallback(() => setFilterModalVisible(false), []);
+  const closeExportModal = useCallback(() => setExportModalVisible(false), []);
 
   const toggleFilter = (status: string) => {
     setSelectedFilters(prev =>
@@ -377,7 +378,7 @@ export default function LedgerScreen() {
 
       <ExportDossierModal
         isOpen={exportModalVisible}
-        onClose={() => setExportModalVisible(false)}
+        onClose={closeExportModal}
         nodes={filtered.map((n: any) => ({
           node_id: n.id,
           lat: n.lat,

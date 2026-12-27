@@ -120,3 +120,29 @@ describe('STORY-PW-CANOPY-UI-AND-AUDIT: review fixes', () => {
     expect(JSON.parse(result.stdout.trim())).toEqual([403, 403, 403, 404]);
   });
 });
+
+describe('TASK-PW-ADOPT-UI-060: @digitalcanopy/ui 0.7.1 adoption & scoped scrollbars', () => {
+  it('upgrades @digitalcanopy/ui to ^0.7.1 and wires tailwind.preset in apps/web', () => {
+    const pkg = JSON.parse(read('package.json'));
+    expect(pkg.dependencies['@digitalcanopy/ui']).toMatch(/^\^0\.7\./);
+    expect(read('apps/web/tailwind.config.ts')).toContain("require('@digitalcanopy/ui/tailwind.preset')");
+  });
+
+  it('scopes scrollbar rules to .pw-modal-body without global ::-webkit-scrollbar overrides', () => {
+    const html = read('public/index.html');
+    expect(html).toContain('.pw-modal-body::-webkit-scrollbar');
+    expect(html).toContain('--dc-scrollbar-thumb');
+    expect(html).not.toMatch(/^\s*::-webkit-scrollbar\b/m);
+    expect(html).not.toMatch(/\*\s*::-webkit-scrollbar\b/);
+  });
+
+  it('gives ExportDossierModal full web modal shell classes and a stable close callback', () => {
+    const modal = read('src/components/ledger/ExportDossierModal.tsx');
+    const ledger = read('src/components/LedgerScreen.tsx');
+    for (const cls of ['pw-modal-backdrop', 'pw-modal-dialog', 'pw-modal-header', 'pw-modal-body', 'pw-modal-footer']) {
+      expect(modal).toContain(`"${cls}"`);
+    }
+    expect(ledger).toContain('const closeExportModal = useCallback(');
+    expect(ledger).toContain('onClose={closeExportModal}');
+  });
+});

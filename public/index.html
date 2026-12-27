@@ -100,6 +100,30 @@
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
         padding: 20px;
+        --dc-scrollbar-size: 6px;
+        --dc-scrollbar-thumb: rgba(100, 149, 237, 0.4);
+        --dc-scrollbar-thumb-hover: rgba(6, 182, 212, 0.65);
+        --dc-scrollbar-track: transparent;
+      }
+      .pw-modal-body::-webkit-scrollbar {
+        width: var(--dc-scrollbar-size, 6px);
+        height: var(--dc-scrollbar-size, 6px);
+      }
+      .pw-modal-body::-webkit-scrollbar-track {
+        background: var(--dc-scrollbar-track, transparent);
+      }
+      .pw-modal-body::-webkit-scrollbar-thumb {
+        background-color: var(--dc-scrollbar-thumb, rgba(113, 113, 122, 0.4));
+        border-radius: 9999px;
+      }
+      .pw-modal-body::-webkit-scrollbar-thumb:hover {
+        background-color: var(--dc-scrollbar-thumb-hover, rgba(113, 113, 122, 0.65));
+      }
+      @supports not selector(::-webkit-scrollbar) {
+        .pw-modal-body {
+          scrollbar-width: thin;
+          scrollbar-color: var(--dc-scrollbar-thumb, rgba(113, 113, 122, 0.4)) transparent;
+        }
       }
       .pw-modal-footer {
         flex-shrink: 0;
