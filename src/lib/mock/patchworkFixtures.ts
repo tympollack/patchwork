@@ -150,3 +150,13 @@ export const MOCK_OFFLINE_GHOST_QUEUE: MockPatchworkNode[] = MOCK_PATCHWORK_NODE
 export function isMockModeEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.EXPO_PUBLIC_PATCHWORK_MOCK_MODE === 'true';
 }
+
+export function isLocalMockMode(
+  env: Record<string, string | undefined> = process.env,
+  hostname: string = typeof window !== 'undefined' && window.location ? window.location.hostname : ''
+): boolean {
+  return (
+    isMockModeEnabled(env) &&
+    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0')
+  );
+}

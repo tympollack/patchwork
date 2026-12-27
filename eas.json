@@ -10,7 +10,7 @@
       "env": {
         "EXPO_PUBLIC_PATCHWORK_ENV": "development",
         "EXPO_PUBLIC_HUB_API_URL": "https://hub-stag.sunshade.icu",
-        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-upload-processor.workers.dev"
+        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-upload-processor.tymzpollack.workers.dev"
       },
       "android": {
         "buildType": "apk"
@@ -25,7 +25,7 @@
       "env": {
         "EXPO_PUBLIC_PATCHWORK_ENV": "staging",
         "EXPO_PUBLIC_HUB_API_URL": "https://hub-stag.sunshade.icu",
-        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-api-stag.sunshade.icu"
+        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-upload-processor.tymzpollack.workers.dev"
       }
     },
     "production": {

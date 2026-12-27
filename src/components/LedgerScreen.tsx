@@ -385,7 +385,7 @@ export default function LedgerScreen() {
           status: n.status,
           sha256_hash: n.sha256Hash ?? null,
           first_reported_at: n.timestamp ? new Date(n.timestamp).toISOString() : '',
-          confirmation_count: n.confirmationCount ?? (n.status === 'verified' ? 1 : 0),
+          confirmation_count: typeof n.confirmationCount === 'number' ? n.confirmationCount : undefined,
         }))}
       />
     </View>

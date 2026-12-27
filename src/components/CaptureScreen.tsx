@@ -124,11 +124,29 @@ async function uploadImageToS3(
 
   try {
     if (Platform.OS === 'web') {
-      const sourceResponse = await fetch(imageUri, { signal: controller.signal });
-      if (!sourceResponse.ok) {
-        throw new Error(`Unable to read web camera capture: HTTP ${sourceResponse.status}`);
+      let imageBlob: Blob;
+      if (imageUri.startsWith('data:')) {
+        const commaIdx = imageUri.indexOf(',');
+        if (commaIdx === -1) {
+          throw new Error('Malformed data URI from web camera');
+        }
+        const meta = imageUri.slice(5, commaIdx);
+        const mimeMatch = meta.match(/^([^;]+)/);
+        const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+        const base64Data = imageUri.slice(commaIdx + 1);
+        const binaryStr = atob(base64Data);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        imageBlob = new Blob([bytes], { type: mimeType });
+      } else {
+        const sourceResponse = await fetch(imageUri, { signal: controller.signal });
+        if (!sourceResponse.ok) {
+          throw new Error(`Unable to read web camera capture: HTTP ${sourceResponse.status}`);
+        }
+        imageBlob = await sourceResponse.blob();
       }
-      const imageBlob = await sourceResponse.blob();
       const response = await fetch(presignedUrl, {
         method: 'PUT',
         headers: {

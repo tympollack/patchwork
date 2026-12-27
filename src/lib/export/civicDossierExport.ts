@@ -14,7 +14,7 @@ export interface DossierRecord {
   snapped_lat: number;
   snapped_lng: number;
   sha256_attestation: string;
-  confirmation_count: number;
+  confirmation_count: number | null;
   first_reported_at: string;
 }
 
@@ -35,23 +35,30 @@ export const DOSSIER_COLUMNS: ReadonlyArray<keyof DossierRecord> = [
   'first_reported_at',
 ];
 
-function escapeCsvCell(value: string | number): string {
+function escapeCsvCell(value: string | number | null): string {
+  if (value === null) return '';
   const raw = String(value);
-  // Neutralize spreadsheet formula injection
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  // Neutralize spreadsheet formula injection in text fields only.
+  const safe = typeof value === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
   return safe;
 }
 
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
+
 export function buildVerifiedDossierRecords(nodes: RawReporterNode[]): DossierRecord[] {
   return nodes
-    .filter((node) => node.status === 'verified')
+    .filter((node) => {
+      const digest = node.sha256_hash ?? node.sha256Attestation ?? '';
+      return node.status === 'verified' && SHA256_HEX_REGEX.test(digest);
+    })
     .map((node) => {
       const lat = node.latitude ?? node.lat ?? 0;
       const lng = node.longitude ?? node.lng ?? node.long ?? 0;
       const { h3Res8, snappedCentroid } = encodeSpatialCells(lat, lng);
+      const rawCount = node.confirmation_count ?? node.confirmationCount;
 
       return {
         node_id: String(node.node_id ?? node.id ?? ''),
@@ -60,7 +67,7 @@ export function buildVerifiedDossierRecords(nodes: RawReporterNode[]): DossierRe
         snapped_lat: snappedCentroid.lat,
         snapped_lng: snappedCentroid.lng,
         sha256_attestation: String(node.sha256_hash ?? node.sha256Attestation ?? ''),
-        confirmation_count: Number(node.confirmation_count ?? node.confirmationCount ?? 0),
+        confirmation_count: typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : null,
         first_reported_at: String(node.first_reported_at ?? node.firstReportedAt ?? ''),
       };
     });

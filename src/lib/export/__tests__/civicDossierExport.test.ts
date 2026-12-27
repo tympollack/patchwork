@@ -97,4 +97,39 @@ describe('civicDossierExport', () => {
       uniqueH3Cells: 1,
     });
   });
+
+  it('keeps negative numeric coordinates unquoted and omits verified nodes lacking valid SHA-256 attestations', () => {
+    const records = buildVerifiedDossierRecords([
+      ...sampleNodes,
+      {
+        node_id: 'verified-no-hash',
+        category: 'pothole',
+        lat: 39.1031,
+        lng: -84.512,
+        status: 'verified',
+        sha256_hash: null,
+      },
+    ]);
+    expect(records).toHaveLength(1);
+
+    const csv = exportDossierToCsv(sampleNodes);
+    expect(csv).not.toContain("'-84.");
+    expect(csv).toMatch(/,-84\.\d+,/);
+  });
+
+  it('exports null confirmation_count instead of fabricating 1 when unknown', () => {
+    const json = JSON.parse(
+      exportDossierToJson([
+        {
+          node_id: 'v-unknown-count',
+          lat: 39.1031,
+          lng: -84.512,
+          status: 'verified',
+          sha256_hash: 'e'.repeat(64),
+          first_reported_at: '2026-12-20T00:00:00.000Z',
+        },
+      ])
+    );
+    expect(json.records[0].confirmation_count).toBeNull();
+  });
 });
