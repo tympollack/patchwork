@@ -24,7 +24,8 @@ describe('ghostNodeQueue', () => {
     });
 
     const callOrder: string[] = [];
-    const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
+    const fetchMock = jest.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+      const url = String(input);
       if (url.includes('/api/v1/uploads/presign')) {
         const body = JSON.parse(String(init?.body));
         callOrder.push(`presign:${body.sha256_hash[0]}`);
@@ -45,7 +46,7 @@ describe('ghostNodeQueue', () => {
         return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
       }
       return { ok: false, status: 404 } as unknown as Response;
-    });
+    }) as unknown as typeof fetch;
 
     const result = await flushGhostNodeQueue({
       apiBase: 'https://patchwork-api.sunshade.icu',

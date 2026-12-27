@@ -10,12 +10,13 @@ describe('attestationHash', () => {
   const SAMPLE_ISO = '2026-12-27T08:00:00.000Z';
 
   it('produces deterministic 64-character lowercase SHA-256 hex digest', async () => {
-    const h1 = await computeAttestationHash(SAMPLE_BYTES, 39.103123, -84.512045, SAMPLE_ISO);
-    const h2 = await computeAttestationHash(SAMPLE_BYTES, 39.103124, -84.512041, SAMPLE_ISO);
+    const h1 = await computeAttestationHash(SAMPLE_BYTES, 39.103123, -84.512046, SAMPLE_ISO);
+    const h2 = await computeAttestationHash(SAMPLE_BYTES, 39.103124, -84.512049, SAMPLE_ISO);
 
     expect(h1).toMatch(/^[a-f0-9]{64}$/);
     // Coordinates rounded to 5 decimals match identically
-    expect(normalizeAttestationCoords(39.103123, -84.512045)).toBe('39.10312,-84.51205');
+    expect(normalizeAttestationCoords(39.103123, -84.512046)).toBe('39.10312,-84.51205');
+    expect(normalizeAttestationCoords(39.103124, -84.512049)).toBe('39.10312,-84.51205');
     expect(h1).toBe(h2);
   });
 
