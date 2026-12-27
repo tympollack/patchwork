@@ -1,4 +1,5 @@
 export interface TailwindConfig {
+  presets?: unknown[];
   content: string[];
   theme: {
     extend: {
@@ -12,6 +13,7 @@ export interface TailwindConfig {
 }
 
 const config: TailwindConfig = {
+  presets: [require('@digitalcanopy/ui/tailwind.preset')],
   content: [
     './src/**/*.{js,ts,jsx,tsx,mdx}',
     './app/**/*.{js,ts,jsx,tsx,mdx}',

@@ -61,6 +61,11 @@ export default function ExportDossierModal({ isOpen, onClose, nodes }: ExportDos
       title="MUNICIPAL DOSSIER EXPORT"
       subtitle="VERIFIED NODES ONLY // PII STRIPPED"
       testID="export-dossier-modal"
+      backdropClassName="pw-modal-backdrop"
+      className="pw-modal-dialog"
+      headerClassName="pw-modal-header"
+      bodyClassName="pw-modal-body"
+      footerClassName="pw-modal-footer"
       footer={
         <HudButton label="CLOSE" tone="ghost" onPress={onClose} style={styles.fullWidth} />
       }
