@@ -72,7 +72,8 @@
     "worker:deploy:production": "npm run deploy:production --prefix workers/patchwork-upload-processor",
     "dod:ui": "sunshade-ui-audit --routes /,/ledger",
     "serve:pwa": "node scripts/serve-dist.mjs",
-    "build:web:audit": "node scripts/build-web.mjs --audit"
+    "build:web:audit": "node scripts/build-web.mjs --audit",
+    "seed:mock": "node scripts/seedMock.mjs"
   },
   "jest": {
     "preset": "jest-expo",
