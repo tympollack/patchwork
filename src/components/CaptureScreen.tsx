@@ -263,17 +263,22 @@ export default function CaptureScreen() {
   };
 
   useEffect(() => {
-    requestLocationPermission();
+    let active = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (active) {
+          setLocationPermission({ status } as Location.LocationPermissionResponse);
+        }
+      } catch (error) {
+        console.error('Error requesting location permission:', error);
+      }
+    })();
+    return () => {
+      active = false;
+      stopUploadTimer();
+    };
   }, []);
-
-  const requestLocationPermission = async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      setLocationPermission({ status } as Location.LocationPermissionResponse);
-    } catch (error) {
-      console.error('Error requesting location permission:', error);
-    }
-  };
 
   const handleUpload = async (uri: string, latitude: number | null, longitude: number | null) => {
     console.log(`[S3_DIAG] handleUpload start | uri: ${uri.slice(0, 60)}... | lat: ${latitude} | lng: ${longitude}`);

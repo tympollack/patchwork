@@ -1,0 +1,44 @@
+{
+  "cli": {
+    "version": ">= 12.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_PATCHWORK_ENV": "development",
+        "EXPO_PUBLIC_HUB_API_URL": "https://hub-stag.sunshade.icu",
+        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-upload-processor.workers.dev"
+      },
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "simulator": false
+      }
+    },
+    "staging": {
+      "distribution": "internal",
+      "channel": "staging",
+      "env": {
+        "EXPO_PUBLIC_PATCHWORK_ENV": "staging",
+        "EXPO_PUBLIC_HUB_API_URL": "https://hub-stag.sunshade.icu",
+        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-api-stag.sunshade.icu"
+      }
+    },
+    "production": {
+      "channel": "production",
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_PATCHWORK_ENV": "production",
+        "EXPO_PUBLIC_HUB_API_URL": "https://hub.sunshade.icu",
+        "EXPO_PUBLIC_WORKER_URL": "https://patchwork-api.sunshade.icu"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}
