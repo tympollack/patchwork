@@ -5,9 +5,12 @@
       "allowed": {
         "origins": [
           "https://patchwork.sunshade.icu",
+          "https://patch.sunshade.icu",
+          "https://patchwork-stag.sunshade.icu",
+          "https://patch-stag.sunshade.icu",
           "https://patchwork.pages.dev"
         ],
-        "methods": ["GET", "PUT", "HEAD"],
+        "methods": ["GET", "PUT", "POST", "HEAD"],
         "headers": ["*"]
       },
       "exposeHeaders": ["ETag"],
