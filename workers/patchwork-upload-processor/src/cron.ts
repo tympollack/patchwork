@@ -1,4 +1,5 @@
 import type { Env } from './index';
+import { signWebhookPayloadHmac } from './hubBountyClient';
 
 // ---------------------------------------------------------------------------
 // Lifecycle Action: Execute Bounty Trigger (7-day rule)
@@ -13,6 +14,7 @@ export async function executeBountyTrigger(
   }
 
   const webhookUrl = env.WEBHOOK_URL;
+  const hmacSecret = (env.HUB_BOUNTY_WEBHOOK_SECRET || env.SUNSHADE_HMAC_SECRET || '').trim();
   const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const BATCH_SIZE = 100;
   const MAX_PAGES = 10;
@@ -50,21 +52,32 @@ export async function executeBountyTrigger(
 
     for (const node of nodes) {
       try {
+        const body = JSON.stringify({
+          node_id: node.node_id,
+          h3_index: node.h3_index,
+          latitude: node.latitude,
+          longitude: node.longitude,
+        });
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `pw:DAY7_BOUNTY:${node.node_id}`,
+        };
+
+        if (hmacSecret) {
+          headers['X-SunShade-Signature'] = await signWebhookPayloadHmac(body, hmacSecret);
+        }
+
         const webhookRes = await fetch(webhookUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            node_id: node.node_id,
-            h3_index: node.h3_index,
-            latitude: node.latitude,
-            longitude: node.longitude,
-          }),
+          headers,
+          body,
           signal: AbortSignal.timeout(10_000),
         });
 
         if (!webhookRes.ok) throw new Error(`Webhook HTTP ${webhookRes.status}`);
 
-        // Mark bounty as triggered
+        // Mark bounty as triggered idempotently
         const patchUrl = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${node.node_id}&bounty_triggered=eq.false`;
         const patchRes = await fetch(patchUrl, {
           method: 'PATCH',
