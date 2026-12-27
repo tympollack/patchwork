@@ -26,6 +26,14 @@ updates:
       - dependency-name: '*'
         update-types:
           - version-update:semver-major
+      # react-native is version-locked to the Expo SDK — it must only move with
+      # deliberate SDK upgrade projects, never independently. 0.x minors are
+      # breaking in the RN/metro toolchain (broken metro export in PR #28).
+      - dependency-name: react-native
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
 
   - package-ecosystem: github-actions
     directory: /
