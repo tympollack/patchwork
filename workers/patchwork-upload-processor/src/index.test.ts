@@ -1065,3 +1065,108 @@ describe('POST /api/links/shorten proxy (TASK-LNK-DOGFOOD-PATCHWORK)', () => {
     );
   });
 });
+
+describe('POST /api/v1/nodes/commit & Hub Bounty Webhook (EPIC-PW-V1-COMPLETION)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects mismatched SHA-256 attestation with 422 and purges staging object', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ node_id: UPLOAD_ID, user_id: 'user-123', status: 'pending', latitude: 39.1, longitude: -84.5 }],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+
+    const env = makeEnv();
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: async () => IMAGE_BYTES.buffer.slice(0),
+    });
+
+    const req = new Request('https://worker.test/api/v1/nodes/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-jwt',
+      },
+      body: JSON.stringify({
+        upload_id: UPLOAD_ID,
+        object_key: KEY,
+        sha256_hash: '0'.repeat(64),
+      }),
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(422);
+    expect(env.R2_STAGING.delete).toHaveBeenCalledWith(KEY);
+  });
+
+  it('accepts matching SHA-256 attestation and emits signed Hub bounty webhook with deterministic idempotencyKey', async () => {
+    const hashBuf = await crypto.subtle.digest('SHA-256', IMAGE_BYTES);
+    const expectedHex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+      }
+      if (url.includes('/rest/v1/nodes')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: UPLOAD_ID, user_id: 'user-123', status: 'pending', latitude: 39.1, longitude: -84.5 }],
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const env = makeEnv({
+      HUB_BOUNTY_URL: 'https://hub.sunshade.icu/api/webhooks/patchwork',
+      HUB_BOUNTY_WEBHOOK_SECRET: 'super-secret-hmac',
+    });
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: async () => IMAGE_BYTES.buffer.slice(0),
+    });
+
+    const req = new Request('https://worker.test/api/v1/nodes/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-jwt',
+      },
+      body: JSON.stringify({
+        upload_id: UPLOAD_ID,
+        object_key: KEY,
+        sha256_hash: expectedHex,
+        latitude: 39.1,
+        longitude: -84.5,
+      }),
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.ok).toBe(true);
+    expect(body.sha256_hash).toBe(expectedHex);
+
+    const hubCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('hub.sunshade.icu/api/webhooks/patchwork')
+    );
+    expect(hubCall).toBeDefined();
+    expect(hubCall![1].headers['X-Idempotency-Key']).toBe(`pw:PATCHWORK_NODE_LOGGED:${UPLOAD_ID}:user-123`);
+    expect(hubCall![1].headers['X-SunShade-Signature']).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
