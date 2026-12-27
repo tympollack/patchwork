@@ -1,41 +1,27 @@
 import {
   AchievementEvaluator,
+  computeTrackProgress,
+  getUpNextMilestones,
+  resolveRarityOutline,
   type AchievementDefinition,
+  type AchievementRarity,
   type AchievementUnlockEvent,
+  type RarityOutlineOverrides,
+  type RarityOutlineToken,
+  type TrackStepStatus,
 } from '@digitalcanopy/achievements';
 import { canopyTokens } from '../../theme/tokens';
 
-/**
- * Local mirrors of the `@digitalcanopy/achievements` v0.3.0 rarity/track/privacy
- * primitives (staged in `sunshade-packages` branch `feat/STORY-ACH-RARITY-TRACKS`).
- * Keep these aligned with the package API so they become a direct import swap
- * once `@digitalcanopy/achievements@0.3.0` is published to npm.
- */
-export type AchievementRarity =
-  | 'standard'
-  | 'uncommon'
-  | 'rare'
-  | 'epic'
-  | 'legendary';
+export type { AchievementRarity, RarityOutlineToken, TrackStepStatus };
 
-export interface RarityOutlineToken {
-  rarity: AchievementRarity;
-  rank: number;
-  label: string;
-  borderColor: string;
-  glowColor: string;
-  backgroundColor: string;
-  textColor: string;
-}
-
-export type TrackStepStatus = 'unlocked' | 'up_next' | 'locked';
+export type PatchworkTrackId = 'verified_reports' | 'corroborations' | 'stale_bounties';
 
 export interface PatchworkBadgeMeta {
   domain: 'civic_verification';
   gamified: false;
   serverVerifiedOnly: true;
   rarity: AchievementRarity;
-  trackId: 'verified_reports' | 'corroborations' | 'stale_bounties';
+  trackId: PatchworkTrackId;
   trackLabel: string;
   trackOrder: number;
   metric: 'verified_reports' | 'corroborations' | 'stale_bounties_cleared';
@@ -59,7 +45,7 @@ export interface PatchworkTrackStep {
 }
 
 export interface PatchworkTrackProgress {
-  trackId: PatchworkBadgeMeta['trackId'];
+  trackId: PatchworkTrackId;
   trackLabel: string;
   completedCount: number;
   totalCount: number;
@@ -86,56 +72,49 @@ export interface ServerMilestoneCounts {
 export const PATCHWORK_APP_ID = 'patchwork';
 
 /**
- * PatchWork terminal-adapted rarity outline tokens anchored to `canopyTokens`.
- * Provides high-contrast color coding across all 5 tiers on `#0A1128` / `#111827`.
+ * PatchWork terminal theme overrides passed to `@digitalcanopy/achievements`'s
+ * `resolveRarityOutline`, keeping high-contrast color coding on `#0A1128`.
  */
+const PATCHWORK_RARITY_OVERRIDES: RarityOutlineOverrides = {
+  standard: {
+    borderColor: canopyTokens.colors.blueprintGrid,
+    glowColor: 'rgba(100, 149, 237, 0.24)',
+    backgroundColor: 'rgba(100, 149, 237, 0.12)',
+    textColor: canopyTokens.colors.blueprintText,
+  },
+  uncommon: {
+    borderColor: canopyTokens.colors.telemetryCyan,
+    glowColor: 'rgba(0, 255, 255, 0.26)',
+    backgroundColor: 'rgba(0, 255, 255, 0.10)',
+    textColor: canopyTokens.colors.telemetryCyanSoft,
+  },
+  rare: {
+    borderColor: canopyTokens.colors.verifiedEmerald,
+    glowColor: 'rgba(16, 185, 129, 0.28)',
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    textColor: canopyTokens.colors.verifiedEmeraldSoft,
+  },
+  epic: {
+    borderColor: '#A78BFA',
+    glowColor: 'rgba(167, 139, 250, 0.30)',
+    backgroundColor: 'rgba(167, 139, 250, 0.14)',
+    textColor: '#DDD6FE',
+  },
+  legendary: {
+    borderColor: canopyTokens.colors.warningAmber,
+    glowColor: 'rgba(245, 158, 11, 0.34)',
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    textColor: canopyTokens.colors.warningAmberSoft,
+  },
+};
+
 export const PATCHWORK_RARITY_OUTLINES: Readonly<Record<AchievementRarity, RarityOutlineToken>> =
   Object.freeze({
-    standard: Object.freeze({
-      rarity: 'standard',
-      rank: 0,
-      label: 'STANDARD',
-      borderColor: canopyTokens.colors.blueprintGrid,
-      glowColor: 'rgba(100, 149, 237, 0.24)',
-      backgroundColor: 'rgba(100, 149, 237, 0.12)',
-      textColor: canopyTokens.colors.blueprintText,
-    }),
-    uncommon: Object.freeze({
-      rarity: 'uncommon',
-      rank: 1,
-      label: 'UNCOMMON',
-      borderColor: canopyTokens.colors.telemetryCyan,
-      glowColor: 'rgba(0, 255, 255, 0.26)',
-      backgroundColor: 'rgba(0, 255, 255, 0.10)',
-      textColor: canopyTokens.colors.telemetryCyanSoft,
-    }),
-    rare: Object.freeze({
-      rarity: 'rare',
-      rank: 2,
-      label: 'RARE',
-      borderColor: canopyTokens.colors.verifiedEmerald,
-      glowColor: 'rgba(16, 185, 129, 0.28)',
-      backgroundColor: 'rgba(16, 185, 129, 0.12)',
-      textColor: canopyTokens.colors.verifiedEmeraldSoft,
-    }),
-    epic: Object.freeze({
-      rarity: 'epic',
-      rank: 3,
-      label: 'EPIC',
-      borderColor: '#A78BFA',
-      glowColor: 'rgba(167, 139, 250, 0.30)',
-      backgroundColor: 'rgba(167, 139, 250, 0.14)',
-      textColor: '#DDD6FE',
-    }),
-    legendary: Object.freeze({
-      rarity: 'legendary',
-      rank: 4,
-      label: 'LEGENDARY',
-      borderColor: canopyTokens.colors.warningAmber,
-      glowColor: 'rgba(245, 158, 11, 0.34)',
-      backgroundColor: 'rgba(245, 158, 11, 0.14)',
-      textColor: canopyTokens.colors.warningAmberSoft,
-    }),
+    standard: resolveRarityOutline('standard', PATCHWORK_RARITY_OVERRIDES),
+    uncommon: resolveRarityOutline('uncommon', PATCHWORK_RARITY_OVERRIDES),
+    rare: resolveRarityOutline('rare', PATCHWORK_RARITY_OVERRIDES),
+    epic: resolveRarityOutline('epic', PATCHWORK_RARITY_OVERRIDES),
+    legendary: resolveRarityOutline('legendary', PATCHWORK_RARITY_OVERRIDES),
   });
 
 export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefinition[] = [
@@ -146,8 +125,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'First Verified Port',
     description: 'Log 1 corroborated civic infrastructure report.',
     iconAsset: 'check-circle',
-    category: 'mastery',
+    category: 'civic',
     points: 50,
+    rarity: 'standard',
+    trackId: 'verified_reports',
+    trackLabel: 'Verified Reports',
+    trackOrder: 1,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'verified_reports', operator: 'gte', targetValue: 1 },
     metadata: {
       domain: 'civic_verification',
@@ -167,8 +151,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Field Surveyor',
     description: 'Complete 5 verified civic infrastructure reports.',
     iconAsset: 'compass',
-    category: 'mastery',
+    category: 'civic',
     points: 100,
+    rarity: 'uncommon',
+    trackId: 'verified_reports',
+    trackLabel: 'Verified Reports',
+    trackOrder: 2,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'verified_reports', operator: 'gte', targetValue: 5 },
     metadata: {
       domain: 'civic_verification',
@@ -188,8 +177,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Civic Cartographer',
     description: 'Complete 15 verified civic infrastructure reports.',
     iconAsset: 'map',
-    category: 'mastery',
+    category: 'civic',
     points: 200,
+    rarity: 'rare',
+    trackId: 'verified_reports',
+    trackLabel: 'Verified Reports',
+    trackOrder: 3,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'verified_reports', operator: 'gte', targetValue: 15 },
     metadata: {
       domain: 'civic_verification',
@@ -211,8 +205,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'First Corroboration',
     description: 'Confirm 1 active ghost node reported in an H3 cell.',
     iconAsset: 'shield',
-    category: 'survival',
+    category: 'community',
     points: 50,
+    rarity: 'standard',
+    trackId: 'corroborations',
+    trackLabel: 'Corroborations',
+    trackOrder: 1,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'corroborations', operator: 'gte', targetValue: 1 },
     metadata: {
       domain: 'civic_verification',
@@ -232,8 +231,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Consensus Builder',
     description: 'Accumulate 10 peer corroborations across H3 cells.',
     iconAsset: 'layers',
-    category: 'survival',
+    category: 'community',
     points: 150,
+    rarity: 'rare',
+    trackId: 'corroborations',
+    trackLabel: 'Corroborations',
+    trackOrder: 2,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'corroborations', operator: 'gte', targetValue: 10 },
     metadata: {
       domain: 'civic_verification',
@@ -253,8 +257,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Trusted Witness',
     description: 'Accumulate 25 peer corroborations across H3 cells.',
     iconAsset: 'award',
-    category: 'survival',
+    category: 'community',
     points: 300,
+    rarity: 'epic',
+    trackId: 'corroborations',
+    trackLabel: 'Corroborations',
+    trackOrder: 3,
+    serverVerifiedOnly: true,
     criteria: { type: 'cumulative', metric: 'corroborations', operator: 'gte', targetValue: 25 },
     metadata: {
       domain: 'civic_verification',
@@ -276,8 +285,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Bounty Responder',
     description: 'Clear 1 stale or neglected verification bounty.',
     iconAsset: 'zap',
-    category: 'speed',
+    category: 'milestone',
     points: 75,
+    rarity: 'uncommon',
+    trackId: 'stale_bounties',
+    trackLabel: 'Stale Bounties Cleared',
+    trackOrder: 1,
+    serverVerifiedOnly: true,
     criteria: {
       type: 'cumulative',
       metric: 'stale_bounties_cleared',
@@ -302,8 +316,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Neglect Warden',
     description: 'Clear 5 stale or neglected verification bounties.',
     iconAsset: 'target',
-    category: 'speed',
+    category: 'milestone',
     points: 250,
+    rarity: 'epic',
+    trackId: 'stale_bounties',
+    trackLabel: 'Stale Bounties Cleared',
+    trackOrder: 2,
+    serverVerifiedOnly: true,
     criteria: {
       type: 'cumulative',
       metric: 'stale_bounties_cleared',
@@ -328,8 +347,13 @@ export const PATCHWORK_CIVIC_ACHIEVEMENTS: readonly PatchworkAchievementDefiniti
     name: 'Corridor Guardian',
     description: 'Clear 15 stale or neglected verification bounties.',
     iconAsset: 'star',
-    category: 'speed',
+    category: 'milestone',
     points: 500,
+    rarity: 'legendary',
+    trackId: 'stale_bounties',
+    trackLabel: 'Stale Bounties Cleared',
+    trackOrder: 3,
+    serverVerifiedOnly: true,
     criteria: {
       type: 'cumulative',
       metric: 'stale_bounties_cleared',
@@ -361,16 +385,9 @@ export interface PatchworkBadgeSummary {
   recentUnlocks: AchievementUnlockEvent[];
 }
 
-function clampRatio(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  if (value >= 1) return 1;
-  return value;
-}
-
 /**
  * Computes PatchWork civic achievement progress strictly from non-coordinate
- * status/corroboration fields. Uses the real `@digitalcanopy/achievements`
- * `AchievementEvaluator` under the hood so criteria evaluation stays canonical.
+ * status/corroboration fields using `@digitalcanopy/achievements@0.3.0`.
  */
 export function computePatchworkBadgeSummary(
   nodes: readonly SanitizedMilestoneNodeInput[],
@@ -436,72 +453,38 @@ export function computePatchworkBadgeSummary(
     );
   }
 
-  const metricValues: Record<PatchworkBadgeMeta['metric'], number> = {
-    verified_reports: verifiedReports,
-    corroborations,
-    stale_bounties_cleared: staleBountiesCleared,
-  };
+  const sharedTracks = computeTrackProgress(
+    PATCHWORK_CIVIC_ACHIEVEMENTS,
+    evaluator.toProgressSnapshot()
+  );
 
-  const trackMap = new Map<PatchworkBadgeMeta['trackId'], PatchworkAchievementDefinition[]>();
-  for (const def of PATCHWORK_CIVIC_ACHIEVEMENTS) {
-    const bucket = trackMap.get(def.metadata.trackId) ?? [];
-    bucket.push(def);
-    trackMap.set(def.metadata.trackId, bucket);
-  }
-
-  const tracks: PatchworkTrackProgress[] = [];
-  for (const [trackId, defs] of trackMap.entries()) {
-    const sorted = defs.slice().sort((a, b) => a.metadata.trackOrder - b.metadata.trackOrder);
-    let completedCount = 0;
-    let assignedUpNext = false;
-    let upNextStep: PatchworkTrackStep | null = null;
-
-    const steps: PatchworkTrackStep[] = sorted.map((def, idx) => {
-      const unlocked = evaluator.isUnlocked(def.id);
-      const currentValue = metricValues[def.metadata.metric];
-      const targetValue = def.metadata.targetValue;
-      let status: TrackStepStatus;
-      if (unlocked) {
-        status = 'unlocked';
-        completedCount += 1;
-      } else if (!assignedUpNext) {
-        status = 'up_next';
-        assignedUpNext = true;
-      } else {
-        status = 'locked';
-      }
-
-      const step: PatchworkTrackStep = {
-        definition: def,
-        rarity: def.metadata.rarity,
-        outline: PATCHWORK_RARITY_OUTLINES[def.metadata.rarity],
-        stepIndex: idx,
-        totalSteps: sorted.length,
-        status,
-        currentValue,
-        targetValue,
-        progressRatio: unlocked ? 1 : clampRatio(currentValue / targetValue),
-      };
-      if (status === 'up_next') {
-        upNextStep = step;
-      }
-      return step;
-    });
-
-    tracks.push({
-      trackId,
-      trackLabel: sorted[0].metadata.trackLabel,
-      completedCount,
-      totalCount: sorted.length,
-      progressRatio: sorted.length === 0 ? 0 : completedCount / sorted.length,
+  const tracks: PatchworkTrackProgress[] = sharedTracks.map((track) => {
+    const steps: PatchworkTrackStep[] = track.steps.map((step) => ({
+      definition: step.definition as PatchworkAchievementDefinition,
+      rarity: step.rarity,
+      outline: PATCHWORK_RARITY_OUTLINES[step.rarity],
+      stepIndex: step.stepIndex,
+      totalSteps: step.totalSteps,
+      status: step.status,
+      currentValue: step.currentValue,
+      targetValue: step.targetValue,
+      progressRatio: step.progressRatio,
+    }));
+    return {
+      trackId: track.trackId as PatchworkTrackId,
+      trackLabel: track.trackLabel,
+      completedCount: track.completedCount,
+      totalCount: track.totalCount,
+      progressRatio: track.progressRatio,
       steps,
-      upNextStep,
-    });
-  }
+      upNextStep: steps.find((s) => s.status === 'up_next') ?? null,
+    };
+  });
 
+  const sharedUpNextIds = new Set(getUpNextMilestones(sharedTracks).map((s) => s.definition.id));
   const upNextMilestones = tracks
     .map((track) => track.upNextStep)
-    .filter((step): step is PatchworkTrackStep => step !== null)
+    .filter((step): step is PatchworkTrackStep => step !== null && sharedUpNextIds.has(step.definition.id))
     .sort((a, b) => {
       if (b.progressRatio !== a.progressRatio) return b.progressRatio - a.progressRatio;
       return a.outline.rank - b.outline.rank;

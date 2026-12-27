@@ -1,18 +1,18 @@
+import {
+  COORDINATE_CONTEXT_KEYS,
+  buildUnlockIdempotencyKey,
+  redactCoordinateFields,
+} from '@digitalcanopy/achievements';
+
 /**
  * Privacy-Preserving PatchWork Civic Milestone Emitter
  * (TASK-PW-ACHIEVEMENT-TRACK-EMIT)
  *
- * Guarantees:
- * 1. Emits namespaced `patchwork:*` events ONLY on verified/corroborated actions
- *    (never on pending, unverified, denied, or archived uploads).
- * 2. Strips all raw GPS coordinate keys recursively and accepts only H3 spatial
- *    cell indexes + anonymized node references.
- * 3. Tags payloads with `domain: 'civic_verification'` and `gamified: false`
- *    so civic records remain legally separated from gamified critter mechanics
- *    while still enabling Hub profile aggregation.
- * 4. Produces deterministic idempotency keys (`ach:<id>:<subject>:<event>`) and
- *    deduplicates repeat calls for the same milestone event.
+ * Delegates idempotency key generation and recursive coordinate redaction to
+ * `@digitalcanopy/achievements@0.3.0`.
  */
+
+export { COORDINATE_CONTEXT_KEYS };
 
 export type CivicMilestoneAction =
   | 'verified_report'
@@ -30,27 +30,6 @@ export const MILESTONE_ACTION_TO_KEY: Readonly<Record<CivicMilestoneAction, Patc
     corroborated_verification: 'patchwork:first_corroboration',
     stale_bounty_cleared: 'patchwork:bounty_responder',
   });
-
-export const COORDINATE_CONTEXT_KEYS: readonly string[] = Object.freeze([
-  'lat',
-  'lng',
-  'lon',
-  'long',
-  'latitude',
-  'longitude',
-  'gps_lat',
-  'gps_lng',
-  'captured_lat',
-  'captured_lng',
-  'snapped_lat',
-  'snapped_lng',
-  'coords',
-  'coordinates',
-]);
-
-const COORDINATE_KEY_SET = new Set<string>(
-  COORDINATE_CONTEXT_KEYS.map((key) => key.toLowerCase())
-);
 
 export interface CivicMilestoneInput {
   action: CivicMilestoneAction;
@@ -106,35 +85,8 @@ export function anonymizeNodeRef(nodeId: string): string {
   return `pwn_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
-export function buildMilestoneIdempotencyKey(
-  achievementId: string,
-  subjectRef: string,
-  eventRef: string
-): string {
-  return `ach:${achievementId.trim()}:${subjectRef.trim()}:${eventRef.trim()}`;
-}
-
-export function stripCoordinateFields(
-  context: Readonly<Record<string, unknown>>
-): Record<string, unknown> {
-  const sanitize = (value: unknown): unknown => {
-    if (Array.isArray(value)) {
-      return value.map((entry) => sanitize(entry));
-    }
-    if (value !== null && typeof value === 'object') {
-      const cleaned: Record<string, unknown> = {};
-      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-        if (COORDINATE_KEY_SET.has(key.toLowerCase())) {
-          continue;
-        }
-        cleaned[key] = sanitize(entry);
-      }
-      return cleaned;
-    }
-    return value;
-  };
-  return sanitize(context) as Record<string, unknown>;
-}
+export const buildMilestoneIdempotencyKey = buildUnlockIdempotencyKey;
+export const stripCoordinateFields = redactCoordinateFields;
 
 const VERIFIED_STATUS_SET = new Set(['verified', 'corroborated']);
 
