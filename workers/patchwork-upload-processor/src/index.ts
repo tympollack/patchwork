@@ -60,6 +60,10 @@ export interface Env {
   WEBHOOK_URL?: string;
   /** Hub Bounty Engine webhook target URL (server-side only) */
   HUB_BOUNTY_URL?: string;
+  /** Hub Achievement Engine webhook target URL (server-side only, verified civic milestones) */
+  HUB_ACHIEVEMENT_URL?: string;
+  /** Hub Achievement webhook HMAC signing secret (falls back to HUB_BOUNTY_WEBHOOK_SECRET) */
+  HUB_ACHIEVEMENT_WEBHOOK_SECRET?: string;
   /** Hub Bounty Engine HMAC signing secret (wrangler secret put HUB_BOUNTY_WEBHOOK_SECRET) */
   HUB_BOUNTY_WEBHOOK_SECRET?: string;
   /** Shared SunShade HMAC webhook secret (wrangler secret put SUNSHADE_HMAC_SECRET) */
@@ -348,8 +352,24 @@ async function upsertNode(
 // ---------------------------------------------------------------------------
 export { executeBountyTrigger, executeArchiveNodes } from './cron';
 export { emitPatchworkBountyEvent, buildBountyIdempotencyKey } from './hubBountyClient';
+export {
+  emitPatchworkCivicMilestone,
+  buildWorkerMilestoneIdempotencyKey,
+  anonymizeWorkerNodeRef,
+} from './achievementEmitter';
+export {
+  handleNodeVerification,
+  handleAchievementSummary,
+  fetchPortConfirmationCounts,
+} from './verificationHandler';
 import { executeBountyTrigger, executeArchiveNodes } from './cron';
 import { emitPatchworkBountyEvent } from './hubBountyClient';
+import { emitPatchworkCivicMilestone } from './achievementEmitter';
+import {
+  fetchPortConfirmationCounts,
+  handleAchievementSummary,
+  handleNodeVerification,
+} from './verificationHandler';
 
 // ---------------------------------------------------------------------------
 // Worker Default Export
@@ -490,7 +510,7 @@ export default {
 
         try {
           const key = env.SUPABASE_SERVICE_KEY || env.SUPABASE_ANON_KEY || '';
-          const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,user_id,latitude,longitude,status,sync_status,image_key,h3_index,sha256_hash,created_at&user_id=eq.${encodeURIComponent(caller.id)}&order=created_at.desc&limit=100`;
+          const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,user_id,latitude,longitude,status,sync_status,image_key,h3_index,sha256_hash,bounty_triggered,created_at&user_id=eq.${encodeURIComponent(caller.id)}&order=created_at.desc&limit=100`;
           const dbRes = await fetch(queryUrl, {
             headers: {
               apikey: key,
@@ -518,25 +538,32 @@ export default {
             image_key?: string | null;
             h3_index?: string | null;
             sha256_hash?: string | null;
+            bounty_triggered?: boolean | null;
             created_at: string;
           }>;
 
-          const nodes = rows
-            .filter((r) => !r.user_id || r.user_id === caller.id)
-            .map((r) => ({
-              id: r.node_id,
-              node_id: r.node_id,
-              latitude: r.latitude,
-              longitude: r.longitude,
-              status: r.status,
-              sync_status: r.sync_status,
-              image_key: r.image_key ?? null,
-              image_url: buildEdgeImageUrl(r.image_key, env, 'detail'),
-              thumbnail_url: buildEdgeImageUrl(r.image_key, env, 'thumbnail'),
-              h3_index: r.h3_index ?? null,
-              sha256_hash: r.sha256_hash ?? null,
-              created_at: r.created_at,
-            }));
+          const ownedRows = rows.filter((r) => !r.user_id || r.user_id === caller.id);
+          const confirmationMap = await fetchPortConfirmationCounts(
+            env,
+            ownedRows.map((r) => r.node_id)
+          );
+
+          const nodes = ownedRows.map((r) => ({
+            id: r.node_id,
+            node_id: r.node_id,
+            latitude: r.latitude,
+            longitude: r.longitude,
+            status: r.status,
+            sync_status: r.sync_status,
+            image_key: r.image_key ?? null,
+            image_url: buildEdgeImageUrl(r.image_key, env, 'detail'),
+            thumbnail_url: buildEdgeImageUrl(r.image_key, env, 'thumbnail'),
+            h3_index: r.h3_index ?? null,
+            sha256_hash: r.sha256_hash ?? null,
+            confirmation_count: confirmationMap.get(r.node_id) ?? 0,
+            bounty_cleared: r.status === 'verified' && Boolean(r.bounty_triggered),
+            created_at: r.created_at,
+          }));
 
           return Response.json({ nodes }, { headers: corsHeaders });
         } catch (err: any) {
@@ -1101,6 +1128,16 @@ export default {
       }
     }
 
+    // POST /api/v1/nodes/verify — authoritative verification & milestone dispatch
+    if (url.pathname === '/api/v1/nodes/verify') {
+      return handleNodeVerification(request, env, corsHeaders);
+    }
+
+    // GET /api/v1/achievements/summary — server-authoritative verifier milestone counts
+    if (url.pathname === '/api/v1/achievements/summary') {
+      return handleAchievementSummary(request, env, corsHeaders, verifySupabaseToken);
+    }
+
     // POST /api/cron/bounty-trigger (HTTP fallback for manual / webhook testing)
     if (url.pathname === '/api/cron/bounty-trigger') {
       if (request.method !== 'POST') {
@@ -1256,6 +1293,7 @@ export default {
         console.log(`[WORKER] Supabase node upserted for uploadId: ${uploadId} with status: ${targetStatus}`);
 
         // 6b. Non-blocking Hub Bounty Engine webhook (never blocks R2 ingestion)
+        const h3Res8Cell = hasValidCoords ? latLngToCell(lat, lng, 8) : null;
         if (existingNode.user_id && env.HUB_BOUNTY_URL) {
           await emitPatchworkBountyEvent(
             {
@@ -1263,11 +1301,28 @@ export default {
               eventType: targetStatus === 'verified' ? 'PATCHWORK_NODE_VERIFIED' : 'PATCHWORK_NODE_LOGGED',
               nodeId: uploadId,
               sha256Hash: sha256,
-              h3Cell: hasValidCoords ? latLngToCell(lat, lng, 8) : null,
+              h3Cell: h3Res8Cell,
             },
             env
           ).catch((err) => {
             console.warn(`[BOUNTY] Non-blocking webhook error for ${uploadId}:`, err);
+          });
+        }
+
+        // 6c. Non-blocking verified civic milestone emission (H3-only, zero raw coordinates)
+        if (existingNode.user_id && targetStatus === 'verified' && env.HUB_ACHIEVEMENT_URL) {
+          await emitPatchworkCivicMilestone(
+            {
+              userId: existingNode.user_id,
+              action: 'verified_report',
+              nodeStatus: targetStatus,
+              nodeId: uploadId,
+              h3Cell: h3Res8Cell,
+              sha256Hash: sha256,
+            },
+            env
+          ).catch((err) => {
+            console.warn(`[ACHIEVEMENT] Non-blocking milestone error for ${uploadId}:`, err);
           });
         }
 

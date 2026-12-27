@@ -23,6 +23,7 @@ import StatusPill, { ledgerStatusLabel, ledgerStatusTone } from './ui/StatusPill
 import { getTransformedImageUrl } from '../utils/imageTransform';
 import { createNodeShortlink } from '../services/shortlinks';
 import ExportDossierModal from './ledger/ExportDossierModal';
+import CivicMilestonePanel from './badges/CivicMilestonePanel';
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -301,6 +302,8 @@ export default function LedgerScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#00FFFF" colors={['#00FFFF']} />
         }
       >
+        <CivicMilestonePanel nodes={nodes} />
+
         {groups.length === 0 ? (
           <View style={styles.emptyWrap}>
             <Text style={styles.emptyText}>// NO NODES MATCH FILTER</Text>

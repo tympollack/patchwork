@@ -8,6 +8,8 @@ export interface NodeMediaFields {
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
   sha256Hash?: string | null;
+  confirmationCount?: number;
+  bountyCleared?: boolean;
 }
 
 export interface RemoteNodeMediaPayload {
@@ -22,6 +24,8 @@ export interface RemoteNodeMediaPayload {
   image_url?: string | null;
   thumbnail_url?: string | null;
   sha256_hash?: string | null;
+  confirmation_count?: number;
+  bounty_cleared?: boolean;
 }
 
 export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
@@ -50,6 +54,14 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
     // server processing flags like `pending_sync` must not revert it to unsent.
     const nextSyncStatus =
       node.syncStatus === 'synced' ? 'synced' : (match.sync_status ?? node.syncStatus);
+    const nextConfirmationCount =
+      typeof match.confirmation_count === 'number'
+        ? match.confirmation_count
+        : node.confirmationCount;
+    const nextBountyCleared =
+      typeof match.bounty_cleared === 'boolean'
+        ? match.bounty_cleared
+        : node.bountyCleared;
 
     if (
       imageKey === (node.imageKey ?? null) &&
@@ -57,7 +69,9 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
       thumbnailUrl === (node.thumbnailUrl ?? null) &&
       sha256Hash === (node.sha256Hash ?? null) &&
       nextStatus === node.status &&
-      nextSyncStatus === node.syncStatus
+      nextSyncStatus === node.syncStatus &&
+      nextConfirmationCount === node.confirmationCount &&
+      nextBountyCleared === node.bountyCleared
     ) {
       return node;
     }
@@ -67,6 +81,8 @@ export function mergeRemoteNodeMedia<T extends NodeMediaFields>(
       ...node,
       ...(nextStatus !== undefined ? { status: nextStatus } : {}),
       ...(nextSyncStatus !== undefined ? { syncStatus: nextSyncStatus } : {}),
+      ...(nextConfirmationCount !== undefined ? { confirmationCount: nextConfirmationCount } : {}),
+      ...(nextBountyCleared !== undefined ? { bountyCleared: nextBountyCleared } : {}),
       imageKey,
       imageUrl,
       thumbnailUrl,
