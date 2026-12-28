@@ -9,7 +9,7 @@
  *   it('...', () => { assertWithinViewportBounds(element, VIEWPORTS.compact); });
  */
 import { StyleSheet } from 'react-native';
-// @ts-ignore: missing type definition in standard install
+// @ts-expect-error: missing type definition in standard install
 import type { ReactTestInstance } from 'react-test-renderer';
 
 // ---------------------------------------------------------------------------
