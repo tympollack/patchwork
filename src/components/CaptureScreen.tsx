@@ -194,15 +194,15 @@ async function uploadImageToS3(
     const err = uploadError as Error;
     console.error(`[S3_DIAG] uploadAsync threw: name=${err.name} | message=${err.message}`);
     if (err.name === 'AbortError' || err.message?.toLowerCase().includes('timeout')) {
-      throw new Error(`Upload timed out after ${timeoutMs}ms — check network connection`);
+      throw new Error(`Upload timed out after ${timeoutMs}ms — check network connection`, { cause: uploadError });
     }
     if (err.message?.includes('Network request failed')) {
-      throw new Error('Network request failed — device cannot reach S3 endpoint');
+      throw new Error('Network request failed — device cannot reach S3 endpoint', { cause: uploadError });
     }
     if (err.message?.startsWith('S3 upload failed:')) {
       throw err;
     }
-    throw new Error(`S3 upload network error: ${err.message}`);
+    throw new Error(`S3 upload network error: ${err.message}`, { cause: uploadError });
   } finally {
     clearTimeout(timer);
   }
@@ -466,7 +466,7 @@ export default function CaptureScreen() {
         {/* Network error terminal banner */}
         {networkError && (
           <View style={[styles.terminalErrBanner, { top: insets.top }]}>
-            <Text style={styles.termErrLabel}>ERR://NETWORK  </Text>
+            <Text style={styles.termErrLabel}>{'ERR://NETWORK\u2002\u2002'}</Text>
             <Text style={styles.termErrMsg} numberOfLines={1}>{networkError}</Text>
             <TouchableOpacity
               style={styles.retryBtn}

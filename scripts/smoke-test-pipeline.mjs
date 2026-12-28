@@ -355,7 +355,7 @@ async function main() {
         `${workerUrl}/api/nodes?min_lat=39.04&min_lng=-84.20&max_lat=39.06&max_lng=-84.18`,
         {
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${auth.jwt}`,
           },
         }
       );

@@ -53,7 +53,10 @@
     "jest": "~29.7.0",
     "jest-expo": "~55.0.0",
     "react-test-renderer": "19.2.0",
-    "typescript": "~5.9.2"
+    "typescript": "~5.9.2",
+    "eslint": "^10.17.0",
+    "@digitalcanopy/eslint-config": "^0.2.0",
+    "globals": "^16.0.0"
   },
   "scripts": {
     "start": "expo start",
@@ -75,7 +78,8 @@
     "dod:ui": "sunshade-ui-audit --routes /,/ledger",
     "serve:pwa": "node scripts/serve-dist.mjs",
     "build:web:audit": "node scripts/build-web.mjs --audit",
-    "seed:mock": "node scripts/seedMock.mjs"
+    "seed:mock": "node scripts/seedMock.mjs",
+    "lint": "eslint . --max-warnings 307 && npm run lint:filesize"
   },
   "jest": {
     "preset": "jest-expo",
@@ -90,5 +94,8 @@
       "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg|@digitalcanopy/.*)"
     ]
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "eslint": "$eslint"
+  }
 }

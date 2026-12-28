@@ -876,7 +876,8 @@ export default {
         const timeoutSignal = AbortSignal.timeout(5000);
         const presignedUrl = await getSignedUrl(s3, command, {
           expiresIn: expiresInSeconds,
-          // @ts-ignore
+          // @ts-expect-error -- abortSignal is a runtime-supported extension
+          // not yet present in the published type definitions
           abortSignal: timeoutSignal,
         });
 

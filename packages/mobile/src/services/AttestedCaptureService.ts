@@ -177,6 +177,9 @@ export class AttestedCaptureService {
   public static fallbackSha256(bytes: Uint8Array): string {
     // Try Node.js crypto if present in environment
     try {
+      // Deliberate runtime probe: a static crypto import breaks Metro/RN bundles;
+      // require only exists under Node (tests, scripts), where this fallback matters.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const nodeCrypto = typeof require !== 'undefined' ? require('crypto') : null;
       if (nodeCrypto && typeof nodeCrypto.createHash === 'function') {
         return nodeCrypto.createHash('sha256').update(bytes).digest('hex');
