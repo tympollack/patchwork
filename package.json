@@ -18,7 +18,7 @@
     "@react-navigation/native": "^6.1.9",
     "@react-navigation/native-stack": "^6.9.17",
     "@supabase/supabase-js": "^2.108.2",
-    "expo": "~55.0.0",
+    "expo": "~58.1.5",
     "expo-camera": "~55.0.19",
     "expo-clipboard": "~55.0.14",
     "expo-dev-client": "~55.0.41",
