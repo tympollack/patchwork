@@ -116,6 +116,31 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
+      # Expo SDK packages are version-locked as a unit with react-native. Cap
+      # future SDK majors with versions rather than update-types because
+      # update-types ignores do not apply to security updates. PR #44 jumped
+      # Expo 55→58 and mixed SDK 58 Metro with SDK 55 babel-preset-expo,
+      # breaking the web export before the PWA audit could run.
+      - dependency-name: 'expo*'
+        versions:
+          - '>=56.0.0'
+      - dependency-name: '@expo/*'
+        versions:
+          - '>=56.0.0'
+      - dependency-name: 'babel-preset-expo'
+        versions:
+          - '>=56.0.0'
+      - dependency-name: 'jest-expo'
+        versions:
+          - '>=56.0.0'
+      # react-native-web belongs to the Expo SDK pin set even though it is not
+      # an expo-* package: expo/bundledNativeModules.json selects ~0.21.0 for
+      # SDK 55. 0.22.0 is outside that tested set and newly maps
+      # accessibilityState.selected to aria-selected; the current bottom-tab
+      # buttons then fail axe because role=button does not allow aria-selected.
+      - dependency-name: 'react-native-web'
+        versions:
+          - '>=0.22.0'
 
   # The upload-processor worker is a separate manifest tree. Without this entry
   # it only received security-driven singles, never grouped version updates.
