@@ -7,18 +7,100 @@ updates:
       day: monday
       time: "06:00"
       timezone: America/New_York
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 6
     reviewers:
       - tympollack
     groups:
-      npm-weekly:
+      # Fine-width groups: when a bump breaks CI, the failing group isolates the
+      # culprit subsystem instead of hiding it among 20+ unrelated updates
+      # (postmortem: PRs #44/#45 broke the Expo PWA export with no way to tell
+      # which dependency did it). Groups are evaluated in order, first match wins.
+      expo-runtime:
+        applies-to: version-updates
+        patterns:
+          - 'expo*'
+          - '@expo/*'
+          - 'react-native*'
+          - '@react-native*'
+        update-types:
+          - minor
+          - patch
+      react-web:
+        applies-to: version-updates
+        patterns:
+          - 'react'
+          - 'react-dom'
+          - 'react-native-web'
+          - '@types/react'
+          - '@types/react-dom'
+        update-types:
+          - minor
+          - patch
+      build-tooling:
+        applies-to: version-updates
+        patterns:
+          - 'vite'
+          - '@vitejs/*'
+          - 'babel*'
+          - '@babel/*'
+          - 'typescript'
+          - 'esbuild'
+          - 'postcss'
+        update-types:
+          - minor
+          - patch
+      test-tooling:
+        applies-to: version-updates
+        patterns:
+          - 'vitest'
+          - '@vitest/*'
+          - '@testing-library/*'
+          - 'jsdom'
+          - 'playwright*'
+          - '@playwright/*'
+          - 'sunshade-ui-audit'
+          - '@digitalcanopy/ui'
+        update-types:
+          - minor
+          - patch
+      aws-sdk:
+        applies-to: version-updates
+        patterns:
+          - '@aws-sdk/*'
+        update-types:
+          - minor
+          - patch
+      npm-misc:
         applies-to: version-updates
         patterns:
           - '*'
         update-types:
           - minor
           - patch
-      security-weekly:
+      security-runtime:
+        applies-to: security-updates
+        patterns:
+          - 'expo*'
+          - '@expo/*'
+          - 'react-native*'
+          - '@react-native*'
+          - 'react'
+          - 'react-dom'
+          - 'react-native-web'
+          - '@supabase/*'
+      security-tooling:
+        applies-to: security-updates
+        patterns:
+          - 'vite'
+          - '@vitejs/*'
+          - 'babel*'
+          - '@babel/*'
+          - 'vitest'
+          - '@vitest/*'
+          - '@testing-library/*'
+          - 'esbuild'
+          - 'postcss'
+      security-misc:
         applies-to: security-updates
         patterns:
           - '*'
@@ -34,6 +116,35 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
+
+  # The upload-processor worker is a separate manifest tree. Without this entry
+  # it only received security-driven singles, never grouped version updates.
+  - package-ecosystem: npm
+    directory: /workers/patchwork-upload-processor
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/New_York
+    open-pull-requests-limit: 2
+    reviewers:
+      - tympollack
+    groups:
+      worker-weekly:
+        applies-to: version-updates
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+      worker-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+    ignore:
+      - dependency-name: '*'
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
