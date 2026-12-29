@@ -147,12 +147,17 @@ export const MOCK_OFFLINE_GHOST_QUEUE: MockPatchworkNode[] = MOCK_PATCHWORK_NODE
   (node) => node.isOfflineQueued
 );
 
-export function isMockModeEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return env.EXPO_PUBLIC_PATCHWORK_MOCK_MODE === 'true';
+export function isMockModeEnabled(env?: Record<string, string | undefined>): boolean {
+  // Read process.env.EXPO_PUBLIC_PATCHWORK_MOCK_MODE directly so Expo/Metro
+  // statically inlines the flag into web/native bundles.
+  const flag = env
+    ? env.EXPO_PUBLIC_PATCHWORK_MOCK_MODE
+    : process.env.EXPO_PUBLIC_PATCHWORK_MOCK_MODE;
+  return flag === 'true';
 }
 
 export function isLocalMockMode(
-  env: Record<string, string | undefined> = process.env,
+  env?: Record<string, string | undefined>,
   hostname: string = typeof window !== 'undefined' && window.location ? window.location.hostname : ''
 ): boolean {
   return (

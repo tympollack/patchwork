@@ -360,13 +360,15 @@ export const useNodeStore = create<State>((set, get) => ({
       set((state) => ({ nodes: [toPublicNode(record), ...state.nodes] }));
     }
 
-    try {
-      const { apiBase } = useSettingsStore.getState();
-      if (apiBase) {
-        get().syncPendingReports(apiBase).catch(() => {});
+    if (!isLocalMockMode()) {
+      try {
+        const { apiBase } = useSettingsStore.getState();
+        if (apiBase) {
+          get().syncPendingReports(apiBase).catch(() => {});
+        }
+      } catch {
+        // Offline-safe fallback: the IndexedDB write above is the durable local copy.
       }
-    } catch {
-      // Offline-safe fallback: the IndexedDB write above is the durable local copy.
     }
   },
 
@@ -413,6 +415,7 @@ export const useNodeStore = create<State>((set, get) => ({
   },
 
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
+    if (isLocalMockMode()) return 0;
     let ownerId: string;
     try {
       ownerId = requireOwnerId();
@@ -489,6 +492,7 @@ export const useNodeStore = create<State>((set, get) => ({
   },
 
   hydrateRemoteMedia: async (apiBase?: string) => {
+    if (isLocalMockMode()) return;
     try {
       const ownerId = useAuthStore.getState().user?.id;
       const authToken = useAuthStore.getState().session?.access_token ?? null;

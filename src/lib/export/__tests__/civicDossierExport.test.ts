@@ -132,4 +132,24 @@ describe('civicDossierExport', () => {
     );
     expect(json.records[0].confirmation_count).toBeNull();
   });
+
+  it('preserves unknown location instead of inventing H3 cell at 0,0 for GPS-less reports', () => {
+    const records = buildVerifiedDossierRecords([
+      {
+        node_id: 'v-no-gps',
+        lat: 0,
+        lng: 0,
+        status: 'verified',
+        sha256_hash: 'f'.repeat(64),
+        first_reported_at: '2026-12-20T00:00:00.000Z',
+      },
+    ]);
+    expect(records).toHaveLength(1);
+    expect(records[0].h3_res8).toBeNull();
+    expect(records[0].snapped_lat).toBeNull();
+    expect(records[0].snapped_lng).toBeNull();
+
+    const summary = computeDossierSummary(records);
+    expect(summary.uniqueH3Cells).toBe(0);
+  });
 });

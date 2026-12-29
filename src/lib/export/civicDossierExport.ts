@@ -10,9 +10,9 @@ import { encodeSpatialCells, type RawReporterNode } from '../geo/h3Privacy';
 export interface DossierRecord {
   node_id: string;
   category: string;
-  h3_res8: string;
-  snapped_lat: number;
-  snapped_lng: number;
+  h3_res8: string | null;
+  snapped_lat: number | null;
+  snapped_lng: number | null;
   sha256_attestation: string;
   confirmation_count: number | null;
   first_reported_at: string;
@@ -55,17 +55,29 @@ export function buildVerifiedDossierRecords(nodes: RawReporterNode[]): DossierRe
       return node.status === 'verified' && SHA256_HEX_REGEX.test(digest);
     })
     .map((node) => {
-      const lat = node.latitude ?? node.lat ?? 0;
-      const lng = node.longitude ?? node.lng ?? node.long ?? 0;
-      const { h3Res8, snappedCentroid } = encodeSpatialCells(lat, lng);
+      const rawLat = node.latitude ?? node.lat;
+      const rawLng = node.longitude ?? node.lng ?? node.long;
+      const explicitUnknown = (node as { location_unknown?: boolean }).location_unknown === true;
+      const confirmedZero = (node as { coordinates_confirmed?: boolean }).coordinates_confirmed === true;
+      const hasUsableCoords =
+        !explicitUnknown &&
+        typeof rawLat === 'number' &&
+        typeof rawLng === 'number' &&
+        Number.isFinite(rawLat) &&
+        Number.isFinite(rawLng) &&
+        Math.abs(rawLat) <= 90 &&
+        Math.abs(rawLng) <= 180 &&
+        (rawLat !== 0 || rawLng !== 0 || confirmedZero);
+
+      const spatial = hasUsableCoords ? encodeSpatialCells(rawLat, rawLng) : null;
       const rawCount = node.confirmation_count ?? node.confirmationCount;
 
       return {
         node_id: String(node.node_id ?? node.id ?? ''),
         category: String(node.category ?? 'infrastructure'),
-        h3_res8: h3Res8,
-        snapped_lat: snappedCentroid.lat,
-        snapped_lng: snappedCentroid.lng,
+        h3_res8: spatial ? spatial.h3Res8 : null,
+        snapped_lat: spatial ? spatial.snappedCentroid.lat : null,
+        snapped_lng: spatial ? spatial.snappedCentroid.lng : null,
         sha256_attestation: String(node.sha256_hash ?? node.sha256Attestation ?? ''),
         confirmation_count: typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : null,
         first_reported_at: String(node.first_reported_at ?? node.firstReportedAt ?? ''),
@@ -77,7 +89,7 @@ export function computeDossierSummary(
   records: DossierRecord[],
   nowMs: number = Date.now()
 ): DossierSummaryStats {
-  const h3Set = new Set(records.map((r) => r.h3_res8));
+  const h3Set = new Set(records.map((r) => r.h3_res8).filter((c): c is string => c !== null));
   let maxDaysUnresolved = 0;
 
   for (const r of records) {
