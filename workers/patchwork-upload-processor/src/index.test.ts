@@ -666,8 +666,9 @@ describe('Worker Queue Consumer (worker.queue)', () => {
       arrayBuffer: vi.fn().mockResolvedValue(IMAGE_BYTES.buffer),
     });
 
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/rest/v1/nodes?node_id=eq.')) {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.includes('/rest/v1/nodes?node_id=eq.')) {
         return Promise.resolve({
           ok: true,
           status: 200,

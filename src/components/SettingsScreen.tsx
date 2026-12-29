@@ -156,16 +156,32 @@ export default function SettingsScreen() {
 
       <Row
         label="BACKEND URL"
-        sub={
-          settings.apiBase &&
-          !settings.apiBase.startsWith('https://') &&
-          (!__DEV__ ||
-            (!settings.apiBase.startsWith('http://localhost') &&
-              !settings.apiBase.startsWith('http://127.0.0.1') &&
-              !settings.apiBase.startsWith('http://10.0.2.2')))
-            ? '⚠️ HTTPS required for secure coordinate telemetry'
-            : 'Cloudflare Worker endpoint for uploads'
-        }
+        sub={(() => {
+          const url = settings.apiBase.trim();
+          const isDevLocal =
+            __DEV__ &&
+            (url.startsWith('http://localhost') ||
+              url.startsWith('http://127.0.0.1') ||
+              url.startsWith('http://10.0.2.2'));
+          if (url && !url.startsWith('https://') && !isDevLocal) {
+            return '⚠️ HTTPS required for secure coordinate telemetry';
+          }
+          if (url && !isDevLocal) {
+            try {
+              const host = new URL(url).hostname.toLowerCase();
+              const allowed =
+                host.endsWith('.sunshade.icu') ||
+                host.endsWith('.pages.dev') ||
+                host === 'patchwork-upload-processor.tymzpollack.workers.dev';
+              if (!allowed) {
+                return '⚠️ Host not in PWA CSP connect-src allowlist';
+              }
+            } catch {
+              return '⚠️ Invalid backend URL';
+            }
+          }
+          return 'Cloudflare Worker endpoint for uploads';
+        })()}
       >
         <View style={styles.inputWrap}>
           <TextInput

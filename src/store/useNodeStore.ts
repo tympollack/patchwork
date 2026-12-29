@@ -90,14 +90,16 @@ export const useNodeStore = create<State>((set, get) => ({
       });
     });
 
-    // Opportunistic background sync if apiBase is configured
-    try {
-      const { apiBase } = useSettingsStore.getState();
-      if (apiBase) {
-        get().syncPendingReports(apiBase).catch(() => {});
+    // Opportunistic background sync if apiBase is configured (never in mock mode)
+    if (!isLocalMockMode()) {
+      try {
+        const { apiBase } = useSettingsStore.getState();
+        if (apiBase) {
+          get().syncPendingReports(apiBase).catch(() => {});
+        }
+      } catch {
+        // offline-safe fallback
       }
-    } catch {
-      // offline-safe fallback
     }
   },
   recordUploadedCapture: async (input) => {
@@ -144,6 +146,7 @@ export const useNodeStore = create<State>((set, get) => ({
     await node.markSynced();
   },
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
+    if (isLocalMockMode()) return 0;
     let ownerId: string;
     try {
       ownerId = requireOwnerId();
@@ -220,6 +223,7 @@ export const useNodeStore = create<State>((set, get) => ({
     return drainPromise;
   },
   hydrateRemoteMedia: async (apiBase?: string) => {
+    if (isLocalMockMode()) return;
     try {
       const ownerId = useAuthStore.getState().user?.id;
       if (!ownerId) return;

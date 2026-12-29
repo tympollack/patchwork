@@ -1,13 +1,14 @@
 /**
  * Server-authoritative PatchWork Verification & Civic Milestone Handlers.
  *
- * Addresses PR #39 review findings:
- * 1. Connects `emitPatchworkCivicMilestone` to the authoritative verification,
- *    corroboration, and stale-bounty-clear workflow (POST /api/v1/nodes/verify)
- *    rather than relying solely on the R2 object-create queue consumer.
- * 2. Exposes server-authoritative `confirmation_count` and `bounty_cleared`
- *    fields (derived strictly from `status === 'verified' && bounty_triggered`)
- *    plus GET /api/v1/achievements/summary with zero raw GPS coordinates.
+ * Addresses PR #39 and PR #55 review findings:
+ * 1. Connects `emitPatchworkCivicMilestone` and `PATCHWORK_NODE_VERIFIED` to the
+ *    authoritative verification/corroboration/bounty-clear route.
+ * 2. Requires conditional PATCH confirmation (`Prefer: return=representation`)
+ *    before reporting success or emitting Hub events.
+ * 3. Counts only distinct peer `user_id` corroborations (never the owner's own
+ *    evidence uploads) in `fetchPortConfirmationCounts`.
+ * 4. Never credits a report owner with another verifier's stale bounty clear.
  */
 
 import { latLngToCell } from 'h3-js';
@@ -16,6 +17,7 @@ import {
   emitPatchworkCivicMilestone,
   type WorkerMilestoneAction,
 } from './achievementEmitter';
+import { emitPatchworkBountyEvent } from './hubBountyClient';
 
 export interface NodeVerificationRow {
   node_id: string;
@@ -58,14 +60,17 @@ function resolveH3Res8(row: NodeVerificationRow): string | null {
 }
 
 /**
- * Fetches server-authoritative confirmation counts from `patchwork.ports`
- * keyed by `node_id`. Fails closed to an empty map if the ports query fails.
+ * Fetches distinct peer confirmation counts from `patchwork.ports` keyed by
+ * `node_id`. Excludes owner uploads (ordinary evidence submitted by the node's
+ * own reporter) and fails closed to an empty map if the ports query fails.
  */
 export async function fetchPortConfirmationCounts(
   env: Env,
   nodeIds: readonly string[],
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  ownerByNodeId?: ReadonlyMap<string, string | null | undefined>
 ): Promise<Map<string, number>> {
+  const peerSets = new Map<string, Set<string>>();
   const counts = new Map<string, number>();
   if (!nodeIds.length || !env.SUPABASE_URL) return counts;
 
@@ -74,16 +79,29 @@ export async function fetchPortConfirmationCounts(
 
   try {
     const encodedList = unique.map((id) => `"${encodeURIComponent(id)}"`).join(',');
-    const url = `${env.SUPABASE_URL}/rest/v1/ports?select=node_id&node_id=in.(${encodedList})`;
+    const url = `${env.SUPABASE_URL}/rest/v1/ports?select=node_id,user_id&node_id=in.(${encodedList})`;
     const res = await fetchFn(url, { headers: postgrestHeaders(env) });
     if (!res.ok) return counts;
 
-    const rows = (await res.json()) as Array<{ node_id?: string | null }>;
+    const rows = (await res.json()) as Array<{ node_id?: string | null; user_id?: string | null }>;
     if (!Array.isArray(rows)) return counts;
 
     for (const row of rows) {
-      if (!row?.node_id) continue;
-      counts.set(row.node_id, (counts.get(row.node_id) ?? 0) + 1);
+      if (!row?.node_id || !row?.user_id) continue;
+      const ownerId = ownerByNodeId?.get(row.node_id);
+      // Owner's own evidence upload is never a peer corroboration.
+      if (ownerId && row.user_id === ownerId) continue;
+
+      let peers = peerSets.get(row.node_id);
+      if (!peers) {
+        peers = new Set<string>();
+        peerSets.set(row.node_id, peers);
+      }
+      peers.add(row.user_id);
+    }
+
+    for (const [nodeId, peers] of peerSets.entries()) {
+      counts.set(nodeId, peers.size);
     }
   } catch {
     // Non-blocking enrichment: return empty counts on transient error.
@@ -94,7 +112,7 @@ export async function fetchPortConfirmationCounts(
 
 /**
  * POST /api/v1/nodes/verify — Server-authorized verification transition and
- * civic milestone emission. Requires `Authorization: Bearer <CRON_SECRET>`.
+ * civic milestone / bounty emission. Requires `Authorization: Bearer <CRON_SECRET>`.
  */
 export async function handleNodeVerification(
   request: Request,
@@ -160,6 +178,7 @@ export async function handleNodeVerification(
   }
 
   let nextStatus = node.status;
+  let transitionedToVerified = false;
   if (node.status !== 'verified' && (action === 'verified_report' || action === 'stale_bounty_cleared')) {
     const patchUrl = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(nodeId)}&status=in.(pending,awaiting_verification)`;
     const patchRes = await fetchFn(patchUrl, {
@@ -167,13 +186,31 @@ export async function handleNodeVerification(
       headers: {
         ...postgrestHeaders(env),
         'Content-Type': 'application/json',
+        Prefer: 'return=representation',
       },
       body: JSON.stringify({ status: 'verified', updated_at: new Date().toISOString() }),
     });
     if (!patchRes.ok) {
       return Response.json({ error: 'Failed to commit verified node status.' }, { status: 500, headers: corsHeaders });
     }
-    nextStatus = 'verified';
+
+    const updatedRows = (await patchRes.json().catch(() => [])) as NodeVerificationRow[];
+    if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+      nextStatus = updatedRows[0].status || 'verified';
+      transitionedToVerified = nextStatus === 'verified';
+    } else {
+      // Confirm whether a concurrent request already transitioned the node to verified.
+      const recheckRes = await fetchFn(lookupUrl, { headers: postgrestHeaders(env) });
+      const recheckRows = recheckRes.ok ? ((await recheckRes.json().catch(() => [])) as NodeVerificationRow[]) : [];
+      const latestStatus = recheckRows?.[0]?.status;
+      if (latestStatus !== 'verified') {
+        return Response.json(
+          { error: `Node verification transition conflicted; current status: ${latestStatus ?? 'unknown'}` },
+          { status: 409, headers: corsHeaders }
+        );
+      }
+      nextStatus = 'verified';
+    }
   }
 
   const creditedUserId =
@@ -203,13 +240,39 @@ export async function handleNodeVerification(
     );
   }
 
+  // Emit PATCHWORK_NODE_VERIFIED on the committed verification transition so Hub
+  // receives the verified bounty event (deterministic idempotency key prevents dupes).
+  let bountyResult = null;
+  if (
+    nextStatus === 'verified' &&
+    node.user_id &&
+    (transitionedToVerified || action === 'verified_report' || action === 'stale_bounty_cleared') &&
+    env.HUB_BOUNTY_URL
+  ) {
+    bountyResult = await emitPatchworkBountyEvent(
+      {
+        userId: node.user_id,
+        eventType: 'PATCHWORK_NODE_VERIFIED',
+        nodeId: node.node_id,
+        sha256Hash: node.sha256_hash ?? '',
+        h3Cell,
+      },
+      env,
+      fetchFn
+    ).catch((err) => {
+      console.warn(`[BOUNTY] Non-blocking verified emit failure for ${node.node_id}:`, err);
+      return null;
+    });
+  }
+
   return Response.json(
     {
       ok: true,
       node_id: node.node_id,
       status: nextStatus,
-      bounty_cleared: nextStatus === 'verified' && Boolean(node.bounty_triggered),
+      bounty_cleared: action === 'stale_bounty_cleared' && nextStatus === 'verified',
       milestone: milestoneResult,
+      bounty: bountyResult,
     },
     { status: 200, headers: corsHeaders }
   );
@@ -217,7 +280,8 @@ export async function handleNodeVerification(
 
 /**
  * GET /api/v1/achievements/summary — Server-authoritative civic milestone
- * counts for the authenticated verifier. Never returns raw coordinates.
+ * counts for the authenticated verifier. Never returns raw coordinates and
+ * never attributes a peer's bounty clear to the report owner.
  */
 export async function handleAchievementSummary(
   request: Request,
@@ -242,7 +306,7 @@ export async function handleAchievementSummary(
     );
   }
 
-  const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,status,bounty_triggered&user_id=eq.${encodeURIComponent(caller.id)}&limit=500`;
+  const queryUrl = `${env.SUPABASE_URL}/rest/v1/nodes?select=node_id,user_id,status&user_id=eq.${encodeURIComponent(caller.id)}&limit=500`;
   const dbRes = await fetchFn(queryUrl, { headers: postgrestHeaders(env) });
   if (!dbRes.ok) {
     return Response.json(
@@ -253,32 +317,39 @@ export async function handleAchievementSummary(
 
   const rows = (await dbRes.json()) as Array<{
     node_id: string;
+    user_id?: string | null;
     status: string;
-    bounty_triggered?: boolean | null;
   }>;
 
-  const nodeIds = rows.map((r) => r.node_id);
-  const confirmationMap = await fetchPortConfirmationCounts(env, nodeIds, fetchFn);
+  const ownerByNodeId = new Map<string, string | null | undefined>();
+  for (const row of rows) {
+    ownerByNodeId.set(row.node_id, row.user_id ?? caller.id);
+  }
+
+  const confirmationMap = await fetchPortConfirmationCounts(
+    env,
+    rows.map((r) => r.node_id),
+    fetchFn,
+    ownerByNodeId
+  );
 
   let verifiedReports = 0;
   let corroborations = 0;
-  let staleBountiesCleared = 0;
 
   for (const row of rows) {
     if (row.status === 'verified') {
       verifiedReports += 1;
-      if (row.bounty_triggered) {
-        staleBountiesCleared += 1;
-      }
     }
     corroborations += confirmationMap.get(row.node_id) ?? 0;
   }
 
+  // `stale_bounties_cleared` requires verifier-attributed clear persistence
+  // (never inferred from owner node `bounty_triggered && status === 'verified'`).
   return Response.json(
     {
       verified_reports: verifiedReports,
       corroborations,
-      stale_bounties_cleared: staleBountiesCleared,
+      stale_bounties_cleared: 0,
     },
     { status: 200, headers: corsHeaders }
   );

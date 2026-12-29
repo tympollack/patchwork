@@ -314,8 +314,36 @@ async function upsertNode(
   sha256: string,
   status: string = 'awaiting_verification',
   latitude: number = 0,
-  longitude: number = 0
+  longitude: number = 0,
+  options: { preserveStatusOnConflict?: boolean } = {}
 ): Promise<void> {
+  if (options.preserveStatusOnConflict) {
+    const patchUrl = `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}`;
+    const patchRes = await fetch(patchUrl, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: env.SUPABASE_SERVICE_KEY,
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
+        'Accept-Profile': 'patchwork',
+        'Content-Profile': 'patchwork',
+      },
+      body: JSON.stringify({
+        image_key: imageKey,
+        h3_index: h3Index,
+        sha256_hash: sha256,
+        sync_status: 'synced',
+        latitude,
+        longitude,
+      }),
+    });
+    if (!patchRes.ok) {
+      const body = await patchRes.text();
+      throw new Error(`Supabase upsert failed: HTTP ${patchRes.status} — ${body.slice(0, 200)}`);
+    }
+    return;
+  }
+
   const url = `${env.SUPABASE_URL}/rest/v1/nodes?on_conflict=node_id`;
   const payload: Record<string, unknown> = {
     node_id: uploadId,
@@ -543,9 +571,15 @@ export default {
           }>;
 
           const ownedRows = rows.filter((r) => !r.user_id || r.user_id === caller.id);
+          const ownerByNodeId = new Map<string, string | null | undefined>();
+          for (const r of ownedRows) {
+            ownerByNodeId.set(r.node_id, r.user_id ?? caller.id);
+          }
           const confirmationMap = await fetchPortConfirmationCounts(
             env,
-            ownedRows.map((r) => r.node_id)
+            ownedRows.map((r) => r.node_id),
+            fetch,
+            ownerByNodeId
           );
 
           const nodes = ownedRows.map((r) => ({
@@ -561,7 +595,8 @@ export default {
             h3_index: r.h3_index ?? null,
             sha256_hash: r.sha256_hash ?? null,
             confirmation_count: confirmationMap.get(r.node_id) ?? 0,
-            bounty_cleared: r.status === 'verified' && Boolean(r.bounty_triggered),
+            // Do not infer owner bounty-clear credit from bounty_triggered + verified.
+            bounty_cleared: false,
             created_at: r.created_at,
           }));
 
@@ -1041,11 +1076,25 @@ export default {
       }
       const actualHash = await sha256Hex(buffer);
 
-      const requiredDigest =
-        expectedHash ||
-        (existing.status === 'pending' && existing.sha256_hash && /^[a-f0-9]{64}$/i.test(existing.sha256_hash)
+      const registeredDigest =
+        existing.status === 'pending' && existing.sha256_hash && /^[a-f0-9]{64}$/i.test(existing.sha256_hash)
           ? existing.sha256_hash.toLowerCase()
-          : '');
+          : '';
+
+      if (registeredDigest && expectedHash && registeredDigest !== expectedHash) {
+        await env.R2_STAGING.delete(objectKey);
+        return Response.json(
+          {
+            error: 'SHA-256 attestation digest conflicts with presigned record; unverified object purged.',
+            expected: registeredDigest,
+            actual: expectedHash,
+          },
+          { status: 422, headers: corsHeaders }
+        );
+      }
+
+      // Always prefer the server-registered presign digest over caller input.
+      const requiredDigest = registeredDigest || expectedHash;
 
       if (requiredDigest && actualHash !== requiredDigest) {
         await env.R2_STAGING.delete(objectKey);
@@ -1289,9 +1338,41 @@ export default {
         const hasValidCoords = existingNode.latitude != null && existingNode.longitude != null && (existingNode.latitude !== 0 || existingNode.longitude !== 0);
         const h3Index = hasValidCoords ? latLngToCell(lat, lng, 10) : latLngToCell(0, 0, 10);
 
-        // 6. Upsert into patchwork.nodes (without reverting verified/archived status)
-        await upsertNode(env, uploadId, prodKey, h3Index, sha256, targetStatus, lat, lng);
-        console.log(`[WORKER] Supabase node upserted for uploadId: ${uploadId} with status: ${targetStatus}`);
+        // 6. Promote node metadata without clobbering concurrent status transitions.
+        let committedStatus = targetStatus;
+        if (existingNode.status === 'pending') {
+          await upsertNode(env, uploadId, prodKey, h3Index, sha256, targetStatus, lat, lng, {
+            preserveStatusOnConflict: true,
+          });
+          // Conditionally promote pending -> awaiting_verification only if still pending.
+          const promoteRes = await fetch(
+            `${env.SUPABASE_URL}/rest/v1/nodes?node_id=eq.${encodeURIComponent(uploadId)}&status=eq.pending`,
+            {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: env.SUPABASE_SERVICE_KEY,
+                Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
+                Prefer: 'return=representation',
+                'Accept-Profile': 'patchwork',
+                'Content-Profile': 'patchwork',
+              },
+              body: JSON.stringify({ status: 'awaiting_verification', updated_at: new Date().toISOString() }),
+            }
+          );
+          if (promoteRes.ok) {
+            const promotedRows = (await promoteRes.json().catch(() => [])) as Array<{ status?: string }>;
+            if (Array.isArray(promotedRows) && promotedRows.length > 0 && promotedRows[0].status) {
+              committedStatus = promotedRows[0].status;
+            } else {
+              const latest = await fetchNode(env, uploadId);
+              if (latest?.status) committedStatus = latest.status;
+            }
+          }
+        } else {
+          await upsertNode(env, uploadId, prodKey, h3Index, sha256, targetStatus, lat, lng);
+        }
+        console.log(`[WORKER] Supabase node upserted for uploadId: ${uploadId} with status: ${committedStatus}`);
 
         // 6b. Non-blocking Hub Bounty Engine webhook (never blocks R2 ingestion)
         const h3Res8Cell = hasValidCoords ? latLngToCell(lat, lng, 8) : null;
@@ -1299,7 +1380,7 @@ export default {
           await emitPatchworkBountyEvent(
             {
               userId: existingNode.user_id,
-              eventType: targetStatus === 'verified' ? 'PATCHWORK_NODE_VERIFIED' : 'PATCHWORK_NODE_LOGGED',
+              eventType: committedStatus === 'verified' ? 'PATCHWORK_NODE_VERIFIED' : 'PATCHWORK_NODE_LOGGED',
               nodeId: uploadId,
               sha256Hash: sha256,
               h3Cell: h3Res8Cell,
@@ -1311,12 +1392,12 @@ export default {
         }
 
         // 6c. Non-blocking verified civic milestone emission (H3-only, zero raw coordinates)
-        if (existingNode.user_id && targetStatus === 'verified' && env.HUB_ACHIEVEMENT_URL) {
+        if (existingNode.user_id && committedStatus === 'verified' && env.HUB_ACHIEVEMENT_URL) {
           await emitPatchworkCivicMilestone(
             {
               userId: existingNode.user_id,
               action: 'verified_report',
-              nodeStatus: targetStatus,
+              nodeStatus: committedStatus,
               nodeId: uploadId,
               h3Cell: h3Res8Cell,
               sha256Hash: sha256,

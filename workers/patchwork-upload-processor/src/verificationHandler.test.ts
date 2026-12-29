@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  fetchPortConfirmationCounts,
   handleAchievementSummary,
   handleNodeVerification,
 } from './verificationHandler';
@@ -9,13 +10,15 @@ const baseEnv = {
   SUPABASE_URL: 'https://supabase.test',
   SUPABASE_SERVICE_KEY: 'service-key',
   CRON_SECRET: 'cron-secret',
+  HUB_BOUNTY_URL: 'https://hub-stag.sunshade.icu/api/webhooks/bounties',
+  HUB_BOUNTY_WEBHOOK_SECRET: 'bounty-hmac-secret',
   HUB_ACHIEVEMENT_URL: 'https://hub-stag.sunshade.icu/api/webhooks/achievements',
   HUB_ACHIEVEMENT_WEBHOOK_SECRET: 'hmac-secret',
 } as unknown as Env;
 
 const cors = { 'Access-Control-Allow-Origin': '*' };
 
-describe('verificationHandler (PR #39 review fixes)', () => {
+describe('verificationHandler (PR #39 & PR #55 review fixes)', () => {
   it('rejects unauthenticated requests to /api/v1/nodes/verify', async () => {
     const req = new Request('https://api.test/api/v1/nodes/verify', {
       method: 'POST',
@@ -25,7 +28,7 @@ describe('verificationHandler (PR #39 review fixes)', () => {
     expect(res.status).toBe(401);
   });
 
-  it('transitions awaiting_verification node to verified and emits H3-only milestone for reporter', async () => {
+  it('transitions awaiting_verification node to verified and emits both milestone and PATCHWORK_NODE_VERIFIED bounty', async () => {
     const calls: Array<{ url: string; method?: string; body?: string }> = [];
     const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, method: init?.method, body: init?.body as string | undefined });
@@ -45,6 +48,11 @@ describe('verificationHandler (PR #39 review fixes)', () => {
           { status: 200 }
         );
       }
+      if (init?.method === 'PATCH') {
+        return new Response(JSON.stringify([{ node_id: 'node-123', status: 'verified' }]), {
+          status: 200,
+        });
+      }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
@@ -60,14 +68,53 @@ describe('verificationHandler (PR #39 review fixes)', () => {
     expect(json.bounty_cleared).toBe(false);
     expect(json.milestone.ok).toBe(true);
 
-    const webhookCall = calls.find((c) => c.url.includes('hub-stag.sunshade.icu'));
-    expect(webhookCall).toBeTruthy();
-    const body = JSON.parse(webhookCall!.body!);
-    expect(body.user_id).toBe('reporter-1');
-    expect(body.achievement_id).toBe('patchwork:first_verified_report');
-    expect(body.context.h3_cell).toBeTruthy();
-    expect(webhookCall!.body).not.toContain('39.1031');
-    expect(webhookCall!.body).not.toContain('-84.512');
+    const achCall = calls.find((c) => c.url.includes('/webhooks/achievements'));
+    expect(achCall).toBeTruthy();
+    const achBody = JSON.parse(achCall!.body!);
+    expect(achBody.user_id).toBe('reporter-1');
+    expect(achBody.achievement_id).toBe('patchwork:first_verified_report');
+    expect(achBody.context.h3_cell).toBeTruthy();
+    expect(achCall!.body).not.toContain('39.1031');
+    expect(achCall!.body).not.toContain('-84.512');
+
+    const bountyCall = calls.find((c) => c.url.includes('/webhooks/bounties'));
+    expect(bountyCall).toBeTruthy();
+    const bountyBody = JSON.parse(bountyCall!.body!);
+    expect(bountyBody.event_type).toBe('PATCHWORK_NODE_VERIFIED');
+    expect(bountyBody.user_id).toBe('reporter-1');
+  });
+
+  it('returns 409 and emits no milestone when conditional PATCH updates zero rows and node is not verified', async () => {
+    const webhookCalls: string[] = [];
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('hub-stag.sunshade.icu')) {
+        webhookCalls.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (init?.method === 'PATCH') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            node_id: 'n-race',
+            user_id: 'rep-1',
+            status: 'awaiting_verification',
+            bounty_triggered: false,
+          },
+        ]),
+        { status: 200 }
+      );
+    });
+
+    const req = new Request('https://api.test/api/v1/nodes/verify', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer cron-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'n-race', action: 'verified_report' }),
+    });
+    const res = await handleNodeVerification(req, baseEnv, cors, fetchFn as any);
+    expect(res.status).toBe(409);
+    expect(webhookCalls).toHaveLength(0);
   });
 
   it('rejects stale_bounty_cleared when bounty was not triggered and credits verifier when triggered', async () => {
@@ -93,12 +140,15 @@ describe('verificationHandler (PR #39 review fixes)', () => {
 
     let webhookBody = '';
     const triggeredFetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('hub-stag.sunshade.icu')) {
+      if (url.includes('/webhooks/achievements')) {
         webhookBody = String(init?.body ?? '');
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
+      if (url.includes('/webhooks/bounties')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
       if (init?.method === 'PATCH') {
-        return new Response(JSON.stringify([]), { status: 200 });
+        return new Response(JSON.stringify([{ node_id: 'n2', status: 'verified' }]), { status: 200 });
       }
       return new Response(
         JSON.stringify([
@@ -130,20 +180,46 @@ describe('verificationHandler (PR #39 review fixes)', () => {
     expect(payload.achievement_id).toBe('patchwork:bounty_responder');
   });
 
-  it('returns server-authoritative milestone summary counts with zero coordinates', async () => {
+  it('excludes owner uploads and deduplicates distinct peer corroborations', async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify([
+          { node_id: 'n1', user_id: 'owner-1' },
+          { node_id: 'n1', user_id: 'peer-a' },
+          { node_id: 'n1', user_id: 'peer-a' },
+          { node_id: 'n1', user_id: 'peer-b' },
+          { node_id: 'n2', user_id: 'owner-1' },
+        ]),
+        { status: 200 }
+      )
+    );
+    const ownerMap = new Map([
+      ['n1', 'owner-1'],
+      ['n2', 'owner-1'],
+    ]);
+    const counts = await fetchPortConfirmationCounts(baseEnv, ['n1', 'n2'], fetchFn as any, ownerMap);
+    expect(counts.get('n1')).toBe(2);
+    expect(counts.get('n2')).toBeUndefined();
+  });
+
+  it('returns summary counts excluding owner uploads and never attributing bounty clears to owner', async () => {
     const fetchFn = vi.fn(async (url: string) => {
       if (url.includes('/rest/v1/nodes?')) {
         return new Response(
           JSON.stringify([
-            { node_id: 'n1', status: 'verified', bounty_triggered: true },
-            { node_id: 'n2', status: 'awaiting_verification', bounty_triggered: true },
-            { node_id: 'n3', status: 'verified', bounty_triggered: false },
+            { node_id: 'n1', user_id: 'caller-1', status: 'verified' },
+            { node_id: 'n2', user_id: 'caller-1', status: 'awaiting_verification' },
+            { node_id: 'n3', user_id: 'caller-1', status: 'verified' },
           ]),
           { status: 200 }
         );
       }
       return new Response(
-        JSON.stringify([{ node_id: 'n1' }, { node_id: 'n1' }, { node_id: 'n3' }]),
+        JSON.stringify([
+          { node_id: 'n1', user_id: 'caller-1' },
+          { node_id: 'n1', user_id: 'peer-1' },
+          { node_id: 'n3', user_id: 'peer-2' },
+        ]),
         { status: 200 }
       );
     });
@@ -163,8 +239,8 @@ describe('verificationHandler (PR #39 review fixes)', () => {
     const json = await res.json();
     expect(json).toEqual({
       verified_reports: 2,
-      corroborations: 3,
-      stale_bounties_cleared: 1,
+      corroborations: 2,
+      stale_bounties_cleared: 0,
     });
   });
 });
