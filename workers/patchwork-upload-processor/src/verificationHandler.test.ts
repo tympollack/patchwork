@@ -243,4 +243,46 @@ describe('verificationHandler (PR #39 & PR #55 review fixes)', () => {
       stale_bounties_cleared: 0,
     });
   });
+
+  it('sends null h3_cell on verified bounty webhook for GPS-less sentinel (0,0) nodes', async () => {
+    const { latLngToCell } = await import('h3-js');
+    const sentinelRes10 = latLngToCell(0, 0, 10);
+    let bountyBody = '';
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/webhooks/bounties')) {
+        bountyBody = String(init?.body ?? '');
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.includes('/webhooks/achievements')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (init?.method === 'PATCH') {
+        return new Response(JSON.stringify([{ node_id: 'n-nogps', status: 'verified' }]), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            node_id: 'n-nogps',
+            user_id: 'rep-1',
+            status: 'awaiting_verification',
+            latitude: 0,
+            longitude: 0,
+            h3_index: sentinelRes10,
+            sha256_hash: 'c'.repeat(64),
+            bounty_triggered: false,
+          },
+        ]),
+        { status: 200 }
+      );
+    });
+
+    const req = new Request('https://api.test/api/v1/nodes/verify', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer cron-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_id: 'n-nogps', action: 'verified_report' }),
+    });
+    const res = await handleNodeVerification(req, baseEnv, cors, fetchFn as any);
+    expect(res.status).toBe(200);
+    expect(JSON.parse(bountyBody).h3_cell).toBeNull();
+  });
 });

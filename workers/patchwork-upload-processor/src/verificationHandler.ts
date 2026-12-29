@@ -11,7 +11,7 @@
  * 4. Never credits a report owner with another verifier's stale bounty clear.
  */
 
-import { latLngToCell } from 'h3-js';
+import { cellToParent, getResolution, isValidCell, latLngToCell } from 'h3-js';
 import type { Env } from './index';
 import {
   emitPatchworkCivicMilestone,
@@ -46,16 +46,29 @@ function postgrestHeaders(env: Env): Record<string, string> {
   };
 }
 
+const ZERO_SENTINEL_H3_RES8 = latLngToCell(0, 0, 8);
+const ZERO_SENTINEL_H3_RES10 = latLngToCell(0, 0, 10);
+
 function resolveH3Res8(row: NodeVerificationRow): string | null {
   const lat = row.latitude ?? null;
   const lng = row.longitude ?? null;
-  if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+  // Missing-GPS uploads persist (0, 0) as a sentinel; never emit that cell to Hub.
+  if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)) {
+    if (lat === 0 && lng === 0) {
+      return null;
+    }
     return latLngToCell(lat, lng, 8);
   }
   const existing = row.h3_index?.trim();
-  if (existing && /^[0-9a-f]{10,16}$/i.test(existing)) {
-    return existing;
+  if (!existing || !isValidCell(existing)) {
+    return null;
   }
+  if (existing === ZERO_SENTINEL_H3_RES8 || existing === ZERO_SENTINEL_H3_RES10) {
+    return null;
+  }
+  const res = getResolution(existing);
+  if (res === 8) return existing;
+  if (res > 8) return cellToParent(existing, 8);
   return null;
 }
 

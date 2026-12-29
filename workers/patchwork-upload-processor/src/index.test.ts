@@ -693,6 +693,48 @@ describe('Worker Queue Consumer (worker.queue)', () => {
     expect(env.R2_STAGING.delete).not.toHaveBeenCalled();
   });
 
+  it('retries without deleting staging when status promotion PATCH fails after metadata PATCH succeeds', async () => {
+    const env = makeEnv();
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: vi.fn().mockResolvedValue(IMAGE_BYTES.buffer),
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.includes('/rest/v1/nodes?node_id=eq.')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: UPLOAD_ID, status: 'pending', latitude: 40.7128, longitude: -74.006 }],
+          text: async () => '',
+        });
+      }
+      if (method === 'PATCH' && url.includes('status=eq.pending')) {
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          text: async () => 'Service Unavailable',
+        });
+      }
+      if (method === 'PATCH') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [],
+          text: async () => '',
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    }));
+
+    const msg = makeMessage();
+    await worker.queue({ messages: [msg] } as any, env as any);
+
+    expect(msg.retry).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(env.R2_STAGING.delete).not.toHaveBeenCalled();
+  });
+
   it('acks and skips non-create events', async () => {
     const env = makeEnv();
     const msg = makeMessage({

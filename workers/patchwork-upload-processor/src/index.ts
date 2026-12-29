@@ -1360,14 +1360,16 @@ export default {
               body: JSON.stringify({ status: 'awaiting_verification', updated_at: new Date().toISOString() }),
             }
           );
-          if (promoteRes.ok) {
-            const promotedRows = (await promoteRes.json().catch(() => [])) as Array<{ status?: string }>;
-            if (Array.isArray(promotedRows) && promotedRows.length > 0 && promotedRows[0].status) {
-              committedStatus = promotedRows[0].status;
-            } else {
-              const latest = await fetchNode(env, uploadId);
-              if (latest?.status) committedStatus = latest.status;
-            }
+          if (!promoteRes.ok) {
+            const body = await promoteRes.text();
+            throw new Error(`Supabase status promotion failed: HTTP ${promoteRes.status} — ${body.slice(0, 200)}`);
+          }
+          const promotedRows = (await promoteRes.json().catch(() => [])) as Array<{ status?: string }>;
+          if (Array.isArray(promotedRows) && promotedRows.length > 0 && promotedRows[0].status) {
+            committedStatus = promotedRows[0].status;
+          } else {
+            const latest = await fetchNode(env, uploadId);
+            if (latest?.status) committedStatus = latest.status;
           }
         } else {
           await upsertNode(env, uploadId, prodKey, h3Index, sha256, targetStatus, lat, lng);
