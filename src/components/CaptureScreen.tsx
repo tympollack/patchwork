@@ -124,11 +124,29 @@ async function uploadImageToS3(
 
   try {
     if (Platform.OS === 'web') {
-      const sourceResponse = await fetch(imageUri, { signal: controller.signal });
-      if (!sourceResponse.ok) {
-        throw new Error(`Unable to read web camera capture: HTTP ${sourceResponse.status}`);
+      let imageBlob: Blob;
+      if (imageUri.startsWith('data:')) {
+        const commaIdx = imageUri.indexOf(',');
+        if (commaIdx === -1) {
+          throw new Error('Malformed data URI from web camera');
+        }
+        const meta = imageUri.slice(5, commaIdx);
+        const mimeMatch = meta.match(/^([^;]+)/);
+        const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+        const base64Data = imageUri.slice(commaIdx + 1);
+        const binaryStr = atob(base64Data);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        imageBlob = new Blob([bytes], { type: mimeType });
+      } else {
+        const sourceResponse = await fetch(imageUri, { signal: controller.signal });
+        if (!sourceResponse.ok) {
+          throw new Error(`Unable to read web camera capture: HTTP ${sourceResponse.status}`);
+        }
+        imageBlob = await sourceResponse.blob();
       }
-      const imageBlob = await sourceResponse.blob();
       const response = await fetch(presignedUrl, {
         method: 'PUT',
         headers: {
@@ -176,15 +194,15 @@ async function uploadImageToS3(
     const err = uploadError as Error;
     console.error(`[S3_DIAG] uploadAsync threw: name=${err.name} | message=${err.message}`);
     if (err.name === 'AbortError' || err.message?.toLowerCase().includes('timeout')) {
-      throw new Error(`Upload timed out after ${timeoutMs}ms — check network connection`);
+      throw new Error(`Upload timed out after ${timeoutMs}ms — check network connection`, { cause: uploadError });
     }
     if (err.message?.includes('Network request failed')) {
-      throw new Error('Network request failed — device cannot reach S3 endpoint');
+      throw new Error('Network request failed — device cannot reach S3 endpoint', { cause: uploadError });
     }
     if (err.message?.startsWith('S3 upload failed:')) {
       throw err;
     }
-    throw new Error(`S3 upload network error: ${err.message}`);
+    throw new Error(`S3 upload network error: ${err.message}`, { cause: uploadError });
   } finally {
     clearTimeout(timer);
   }
@@ -263,17 +281,22 @@ export default function CaptureScreen() {
   };
 
   useEffect(() => {
-    requestLocationPermission();
+    let active = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (active) {
+          setLocationPermission({ status } as Location.LocationPermissionResponse);
+        }
+      } catch (error) {
+        console.error('Error requesting location permission:', error);
+      }
+    })();
+    return () => {
+      active = false;
+      stopUploadTimer();
+    };
   }, []);
-
-  const requestLocationPermission = async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      setLocationPermission({ status } as Location.LocationPermissionResponse);
-    } catch (error) {
-      console.error('Error requesting location permission:', error);
-    }
-  };
 
   const handleUpload = async (uri: string, latitude: number | null, longitude: number | null) => {
     console.log(`[S3_DIAG] handleUpload start | uri: ${uri.slice(0, 60)}... | lat: ${latitude} | lng: ${longitude}`);
@@ -443,7 +466,7 @@ export default function CaptureScreen() {
         {/* Network error terminal banner */}
         {networkError && (
           <View style={[styles.terminalErrBanner, { top: insets.top }]}>
-            <Text style={styles.termErrLabel}>ERR://NETWORK  </Text>
+            <Text style={styles.termErrLabel}>{'ERR://NETWORK\u2002\u2002'}</Text>
             <Text style={styles.termErrMsg} numberOfLines={1}>{networkError}</Text>
             <TouchableOpacity
               style={styles.retryBtn}

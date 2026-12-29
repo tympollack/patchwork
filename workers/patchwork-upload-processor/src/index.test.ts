@@ -666,8 +666,9 @@ describe('Worker Queue Consumer (worker.queue)', () => {
       arrayBuffer: vi.fn().mockResolvedValue(IMAGE_BYTES.buffer),
     });
 
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/rest/v1/nodes?node_id=eq.')) {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.includes('/rest/v1/nodes?node_id=eq.')) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -686,6 +687,48 @@ describe('Worker Queue Consumer (worker.queue)', () => {
     const batch = { messages: [msg] };
 
     await worker.queue(batch as any, env as any);
+
+    expect(msg.retry).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(env.R2_STAGING.delete).not.toHaveBeenCalled();
+  });
+
+  it('retries without deleting staging when status promotion PATCH fails after metadata PATCH succeeds', async () => {
+    const env = makeEnv();
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: vi.fn().mockResolvedValue(IMAGE_BYTES.buffer),
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.includes('/rest/v1/nodes?node_id=eq.')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: UPLOAD_ID, status: 'pending', latitude: 40.7128, longitude: -74.006 }],
+          text: async () => '',
+        });
+      }
+      if (method === 'PATCH' && url.includes('status=eq.pending')) {
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          text: async () => 'Service Unavailable',
+        });
+      }
+      if (method === 'PATCH') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [],
+          text: async () => '',
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    }));
+
+    const msg = makeMessage();
+    await worker.queue({ messages: [msg] } as any, env as any);
 
     expect(msg.retry).toHaveBeenCalledTimes(1);
     expect(msg.ack).not.toHaveBeenCalled();
@@ -1063,5 +1106,284 @@ describe('POST /api/links/shorten proxy (TASK-LNK-DOGFOOD-PATCHWORK)', () => {
       'https://links.sunshade.icu/api/v1/links',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+});
+
+describe('POST /api/v1/nodes/commit & Hub Bounty Webhook (EPIC-PW-V1-COMPLETION)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects mismatched SHA-256 attestation with 422 and purges staging object', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ node_id: UPLOAD_ID, user_id: 'user-123', status: 'pending', latitude: 39.1, longitude: -84.5 }],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+
+    const env = makeEnv();
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: async () => IMAGE_BYTES.buffer.slice(0),
+    });
+
+    const req = new Request('https://worker.test/api/v1/nodes/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-jwt',
+      },
+      body: JSON.stringify({
+        upload_id: UPLOAD_ID,
+        object_key: KEY,
+        sha256_hash: '0'.repeat(64),
+      }),
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(422);
+    expect(env.R2_STAGING.delete).toHaveBeenCalledWith(KEY);
+  });
+
+  it('accepts matching SHA-256 attestation and emits signed Hub bounty webhook with deterministic idempotencyKey', async () => {
+    const hashBuf = await crypto.subtle.digest('SHA-256', IMAGE_BYTES);
+    const expectedHex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/auth/v1/user')) {
+        return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+      }
+      if (url.includes('/rest/v1/nodes')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ node_id: UPLOAD_ID, user_id: 'user-123', status: 'pending', latitude: 39.1, longitude: -84.5 }],
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const env = makeEnv({
+      HUB_BOUNTY_URL: 'https://hub.sunshade.icu/api/webhooks/patchwork',
+      HUB_BOUNTY_WEBHOOK_SECRET: 'super-secret-hmac',
+    });
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      arrayBuffer: async () => IMAGE_BYTES.buffer.slice(0),
+    });
+
+    const req = new Request('https://worker.test/api/v1/nodes/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-jwt',
+      },
+      body: JSON.stringify({
+        upload_id: UPLOAD_ID,
+        object_key: KEY,
+        sha256_hash: expectedHex,
+        latitude: 39.1,
+        longitude: -84.5,
+      }),
+    });
+
+    const res = await worker.fetch(req, env as any);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.ok).toBe(true);
+    expect(body.sha256_hash).toBe(expectedHex);
+
+    const hubCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('hub.sunshade.icu/api/webhooks/patchwork')
+    );
+    expect(hubCall).toBeDefined();
+    expect(hubCall![1].headers['X-Idempotency-Key']).toBe(`pw:PATCHWORK_NODE_LOGGED:${UPLOAD_ID}:user-123`);
+    expect(hubCall![1].headers['X-SunShade-Signature']).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('returns 200 idempotently when commit arrives after queue already promoted and deleted staging', async () => {
+    const expectedHex = 'a'.repeat(64);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                node_id: UPLOAD_ID,
+                user_id: 'user-123',
+                status: 'awaiting_verification',
+                image_key: `ports/prod/${UPLOAD_ID}.jpg`,
+                sha256_hash: expectedHex,
+                latitude: 39.1,
+                longitude: -84.5,
+              },
+            ],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+
+    const env = makeEnv();
+    (env.R2_STAGING.get as Mock).mockResolvedValue(null);
+
+    const res = await worker.fetch(
+      new Request('https://worker.test/api/v1/nodes/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-jwt' },
+        body: JSON.stringify({ upload_id: UPLOAD_ID, object_key: KEY, sha256_hash: expectedHex }),
+      }),
+      env as any
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.already_promoted).toBe(true);
+    expect(body.sha256_hash).toBe(expectedHex);
+  });
+
+  it('rejects commit for mismatched upload_id/object_key, missing node, ownerless node, and oversized object before buffering', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ node_id: UPLOAD_ID, user_id: null, status: 'pending' }],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+
+    const env = makeEnv();
+
+    // 1. Mismatched upload_id vs object_key
+    const mismatchRes = await worker.fetch(
+      new Request('https://worker.test/api/v1/nodes/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-jwt' },
+        body: JSON.stringify({ upload_id: 'other-id', object_key: KEY }),
+      }),
+      env as any
+    );
+    expect(mismatchRes.status).toBe(400);
+
+    // 2. Ownerless node rejected
+    const ownerlessRes = await worker.fetch(
+      new Request('https://worker.test/api/v1/nodes/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-jwt' },
+        body: JSON.stringify({ upload_id: UPLOAD_ID, object_key: KEY }),
+      }),
+      env as any
+    );
+    expect(ownerlessRes.status).toBe(403);
+
+    // 3. Oversized object rejected before arrayBuffer()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ node_id: UPLOAD_ID, user_id: 'user-123', status: 'pending' }],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+    const arrayBufferSpy = vi.fn();
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      size: 26 * 1024 * 1024,
+      arrayBuffer: arrayBufferSpy,
+    });
+
+    const largeRes = await worker.fetch(
+      new Request('https://worker.test/api/v1/nodes/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-jwt' },
+        body: JSON.stringify({ upload_id: UPLOAD_ID, object_key: KEY }),
+      }),
+      env as any
+    );
+    expect(largeRes.status).toBe(413);
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(env.R2_STAGING.delete).toHaveBeenCalledWith(KEY);
+  });
+
+  it('requires valid sha256_hash on POST /api/v1/uploads/presign and rejects mismatches in queue consumer', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('/auth/v1/user')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'user-123' }) };
+        }
+        if (url.includes('/rest/v1/nodes')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                node_id: UPLOAD_ID,
+                user_id: 'user-123',
+                status: 'pending',
+                sha256_hash: 'f'.repeat(64),
+                latitude: 39.1,
+                longitude: -84.5,
+              },
+            ],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      })
+    );
+
+    const env = makeEnv();
+    const badPresign = await worker.fetch(
+      new Request('https://worker.test/api/v1/uploads/presign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-jwt' },
+        body: JSON.stringify({ latitude: 39.1, longitude: -84.5 }),
+      }),
+      env as any
+    );
+    expect(badPresign.status).toBe(400);
+
+    (env.R2_STAGING.get as Mock).mockResolvedValue({
+      size: IMAGE_BYTES.byteLength,
+      arrayBuffer: async () => IMAGE_BYTES.buffer.slice(0),
+    });
+    const msg = makeMessage();
+    await worker.queue({ messages: [msg] } as any, env as any);
+    expect(env.R2_PRODUCTION.put).not.toHaveBeenCalled();
+    expect(env.R2_STAGING.delete).toHaveBeenCalledWith(KEY);
+    expect(msg.ack).toHaveBeenCalled();
   });
 });

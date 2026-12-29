@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useAuthStore } from './useAuthStore';
 import { useSettingsStore } from './useSettingsStore';
+import { isLocalMockMode } from '../lib/mock/patchworkFixtures';
 import {
   fetchOwnedRemoteNodes,
   fetchRemoteNodeMedia,
@@ -31,6 +32,8 @@ interface NodeData {
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
   sha256Hash?: string | null;
+  confirmationCount?: number;
+  bountyCleared?: boolean;
 }
 
 interface StoredNode extends NodeData {
@@ -166,6 +169,8 @@ function toPublicNode(record: StoredNode): NodeData {
     imageUrl: record.imageUrl ?? null,
     thumbnailUrl: record.thumbnailUrl ?? null,
     sha256Hash: record.sha256Hash ?? null,
+    confirmationCount: record.confirmationCount,
+    bountyCleared: record.bountyCleared,
   };
 }
 
@@ -217,6 +222,14 @@ async function upsertRemoteNodesInDb(
       const nextImageUrl = remote.image_url ?? existing.imageUrl ?? null;
       const nextThumbnailUrl = remote.thumbnail_url ?? existing.thumbnailUrl ?? null;
       const nextSha256 = remote.sha256_hash ?? existing.sha256Hash ?? null;
+      const nextConfirmationCount =
+        typeof remote.confirmation_count === 'number'
+          ? remote.confirmation_count
+          : existing.confirmationCount;
+      const nextBountyCleared =
+        typeof remote.bounty_cleared === 'boolean'
+          ? remote.bounty_cleared
+          : existing.bountyCleared;
 
       return {
         ...existing,
@@ -226,6 +239,8 @@ async function upsertRemoteNodesInDb(
         imageUrl: nextImageUrl,
         thumbnailUrl: nextThumbnailUrl,
         sha256Hash: nextSha256,
+        ...(nextConfirmationCount !== undefined ? { confirmationCount: nextConfirmationCount } : {}),
+        ...(nextBountyCleared !== undefined ? { bountyCleared: nextBountyCleared } : {}),
       };
     };
 
@@ -246,7 +261,9 @@ async function upsertRemoteNodesInDb(
           next.imageKey !== existing.imageKey ||
           next.imageUrl !== existing.imageUrl ||
           next.thumbnailUrl !== existing.thumbnailUrl ||
-          next.sha256Hash !== existing.sha256Hash
+          next.sha256Hash !== existing.sha256Hash ||
+          next.confirmationCount !== existing.confirmationCount ||
+          next.bountyCleared !== existing.bountyCleared
         ) {
           await requestPromise(store.put(next));
           mutated = true;
@@ -265,6 +282,12 @@ async function upsertRemoteNodesInDb(
           imageUrl: remote.image_url ?? null,
           thumbnailUrl: remote.thumbnail_url ?? null,
           sha256Hash: remote.sha256_hash ?? null,
+          ...(typeof remote.confirmation_count === 'number'
+            ? { confirmationCount: remote.confirmation_count }
+            : {}),
+          ...(typeof remote.bounty_cleared === 'boolean'
+            ? { bountyCleared: remote.bounty_cleared }
+            : {}),
         };
         await requestPromise(store.put(record));
         mutated = true;
@@ -285,7 +308,9 @@ async function upsertRemoteNodesInDb(
         next.imageKey !== existing.imageKey ||
         next.imageUrl !== existing.imageUrl ||
         next.thumbnailUrl !== existing.thumbnailUrl ||
-        next.sha256Hash !== existing.sha256Hash
+        next.sha256Hash !== existing.sha256Hash ||
+        next.confirmationCount !== existing.confirmationCount ||
+        next.bountyCleared !== existing.bountyCleared
       ) {
         await requestPromise(store.put(next));
         mutated = true;
@@ -335,13 +360,15 @@ export const useNodeStore = create<State>((set, get) => ({
       set((state) => ({ nodes: [toPublicNode(record), ...state.nodes] }));
     }
 
-    try {
-      const { apiBase } = useSettingsStore.getState();
-      if (apiBase) {
-        get().syncPendingReports(apiBase).catch(() => {});
+    if (!isLocalMockMode()) {
+      try {
+        const { apiBase } = useSettingsStore.getState();
+        if (apiBase) {
+          get().syncPendingReports(apiBase).catch(() => {});
+        }
+      } catch {
+        // Offline-safe fallback: the IndexedDB write above is the durable local copy.
       }
-    } catch {
-      // Offline-safe fallback: the IndexedDB write above is the durable local copy.
     }
   },
 
@@ -388,6 +415,7 @@ export const useNodeStore = create<State>((set, get) => ({
   },
 
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
+    if (isLocalMockMode()) return 0;
     let ownerId: string;
     try {
       ownerId = requireOwnerId();
@@ -464,6 +492,7 @@ export const useNodeStore = create<State>((set, get) => ({
   },
 
   hydrateRemoteMedia: async (apiBase?: string) => {
+    if (isLocalMockMode()) return;
     try {
       const ownerId = useAuthStore.getState().user?.id;
       const authToken = useAuthStore.getState().session?.access_token ?? null;
@@ -512,6 +541,10 @@ export function useNodeSubscription() {
 
     if (!userId) {
       setNodes([]);
+      return undefined;
+    }
+
+    if (isLocalMockMode()) {
       return undefined;
     }
 

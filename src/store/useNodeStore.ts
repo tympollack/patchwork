@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useAuthStore } from './useAuthStore';
 import { useSettingsStore } from './useSettingsStore';
+import { isLocalMockMode } from '../lib/mock/patchworkFixtures';
 import {
   fetchOwnedRemoteNodes,
   fetchRemoteNodeMedia,
@@ -33,6 +34,8 @@ interface NodeData {
   imageUrl?: string | null;
   thumbnailUrl?: string | null;
   sha256Hash?: string | null;
+  confirmationCount?: number;
+  bountyCleared?: boolean;
 }
 
 interface State {
@@ -47,6 +50,16 @@ interface State {
 }
 
 const activeNativeSyncByOwner = new Map<string, Promise<number>>();
+const milestoneMetaByNodeId = new Map<string, { confirmationCount?: number; bountyCleared?: boolean }>();
+
+function applyMilestoneMeta(node: NodeData): NodeData {
+  const cached = milestoneMetaByNodeId.get(node.id);
+  return {
+    ...node,
+    confirmationCount: node.confirmationCount ?? cached?.confirmationCount ?? 0,
+    bountyCleared: node.bountyCleared ?? cached?.bountyCleared ?? false,
+  };
+}
 
 function requireOwnerId(): string {
   const userId = useAuthStore.getState().user?.id;
@@ -58,7 +71,10 @@ function requireOwnerId(): string {
 
 export const useNodeStore = create<State>((set, get) => ({
   nodes: [],
-  setNodes: (nodes) => set((state) => ({ nodes: preserveExistingMedia(nodes, state.nodes) })),
+  setNodes: (nodes) =>
+    set((state) => ({
+      nodes: preserveExistingMedia(nodes, state.nodes).map(applyMilestoneMeta),
+    })),
   addQuickReport: async (lat, long) => {
     const ownerId = requireOwnerId();
     await database.write(async () => {
@@ -74,14 +90,16 @@ export const useNodeStore = create<State>((set, get) => ({
       });
     });
 
-    // Opportunistic background sync if apiBase is configured
-    try {
-      const { apiBase } = useSettingsStore.getState();
-      if (apiBase) {
-        get().syncPendingReports(apiBase).catch(() => {});
+    // Opportunistic background sync if apiBase is configured (never in mock mode)
+    if (!isLocalMockMode()) {
+      try {
+        const { apiBase } = useSettingsStore.getState();
+        if (apiBase) {
+          get().syncPendingReports(apiBase).catch(() => {});
+        }
+      } catch {
+        // offline-safe fallback
       }
-    } catch {
-      // offline-safe fallback
     }
   },
   recordUploadedCapture: async (input) => {
@@ -128,6 +146,7 @@ export const useNodeStore = create<State>((set, get) => ({
     await node.markSynced();
   },
   syncPendingReports: async (apiBase?: string, authToken?: string) => {
+    if (isLocalMockMode()) return 0;
     let ownerId: string;
     try {
       ownerId = requireOwnerId();
@@ -204,6 +223,7 @@ export const useNodeStore = create<State>((set, get) => ({
     return drainPromise;
   },
   hydrateRemoteMedia: async (apiBase?: string) => {
+    if (isLocalMockMode()) return;
     try {
       const ownerId = useAuthStore.getState().user?.id;
       if (!ownerId) return;
@@ -218,6 +238,24 @@ export const useNodeStore = create<State>((set, get) => ({
 
       const remoteList = [...bboxRemote, ...ownedRemote];
       if (!remoteList.length) return;
+
+      for (const remote of remoteList) {
+        const id = remote.node_id || remote.id;
+        if (!id) continue;
+        if (typeof remote.confirmation_count === 'number' || typeof remote.bounty_cleared === 'boolean') {
+          const prev = milestoneMetaByNodeId.get(id) ?? {};
+          milestoneMetaByNodeId.set(id, {
+            confirmationCount:
+              typeof remote.confirmation_count === 'number'
+                ? remote.confirmation_count
+                : prev.confirmationCount,
+            bountyCleared:
+              typeof remote.bounty_cleared === 'boolean'
+                ? remote.bounty_cleared
+                : prev.bountyCleared,
+          });
+        }
+      }
 
       const ownedIds = new Set(
         ownedRemote.map((r) => r.node_id || r.id).filter((id): id is string => Boolean(id))
@@ -289,6 +327,10 @@ export function useNodeSubscription() {
       return undefined;
     }
 
+    if (isLocalMockMode()) {
+      return undefined;
+    }
+
     const collection = database.get('nodes');
     const subscription = collection
       .query(Q.where('owner_id', userId))
@@ -297,7 +339,7 @@ export function useNodeSubscription() {
         if (useAuthStore.getState().user?.id !== userId) return;
         const mapped = records.map((r) => {
           const node = r as Node;
-          return {
+          const base = {
             id: node.id,
             lat: node.lat,
             long: node.long,
@@ -310,6 +352,7 @@ export function useNodeSubscription() {
             thumbnailUrl: node.thumbnailUrl ?? null,
             sha256Hash: node.sha256Hash ?? null,
           };
+          return applyMilestoneMeta(base);
         });
         setNodes(mapped);
       });
