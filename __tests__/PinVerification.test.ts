@@ -7,7 +7,6 @@ import {
   generateAuthToken,
   DEFAULT_SECRET,
 } from '../packages/engine/src/scripts/generate-mail-manifest';
-import { supabase } from '../src/lib/supabase';
 
 // Mock Supabase client
 const mockMaybeSingle = jest.fn();

@@ -10,7 +10,7 @@ jest.mock('expo-camera', () => {
   const React = require('react');
   const { View } = require('react-native');
   return {
-    CameraView: React.forwardRef(({ children }: any, ref: any) => (
+    CameraView: React.forwardRef(({ children }: any, _ref: any) => (
       <View testID="camera-view">{children}</View>
     )),
     useCameraPermissions: jest.fn(),

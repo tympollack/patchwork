@@ -1,11 +1,10 @@
 import { checkBillboardSetbacks } from '../src/lib/checkBillboardSetbacks';
-import { supabase } from '../src/lib/supabase';
 
 const mockRpc = jest.fn();
 
 jest.mock('../src/lib/supabase', () => ({
   supabase: {
-    schema: jest.fn().mockImplementation((schemaName: string) => ({
+    schema: jest.fn().mockImplementation((_schemaName: string) => ({
       rpc: mockRpc,
     })),
     rpc: mockRpc,

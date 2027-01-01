@@ -9,7 +9,13 @@ const SCAN_DIRS = ['src', 'app', 'scripts', 'workers'];
 // Grandfathered file size limits (ratchet mechanism).
 // Files here are strictly capped at their legacy size and must NOT grow larger.
 // When refactored down below standard thresholds, files are removed from this list.
-const LEGACY_EXEMPTIONS = new Map([]);
+const LEGACY_EXEMPTIONS = new Map([
+  // Upload-processor worker pair — pre-existing monolith debt surfaced when the
+  // CI lint gate first enforced in 2027-01. Capped at current size; burn-down
+  // is queued as separate modularization work.
+  ['workers/patchwork-upload-processor/src/index.ts', 1438],
+  ['workers/patchwork-upload-processor/src/index.test.ts', 1389],
+]);
 
 const RULES = {
   // Page entrypoints should remain lightweight coordinators (< 300 lines)

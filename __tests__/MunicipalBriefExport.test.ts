@@ -5,7 +5,6 @@ import {
   MunicipalBriefData,
 } from '../packages/reporting/templates/MunicipalZoningBrief';
 import { GET } from '../apps/web/src/app/api/audit/[node_id]/export/route';
-import { supabase } from '../src/lib/supabase';
 import { HTN_TRUST_STRING } from '../apps/web/src/styles/tokens';
 import { getAuthSecret } from '../packages/engine/src/scripts/generate-mail-manifest';
 

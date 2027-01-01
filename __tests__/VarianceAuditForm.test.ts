@@ -1,5 +1,4 @@
 import { commitVarianceAudit } from '../apps/web/src/actions/commitVarianceAudit';
-import { supabase } from '../src/lib/supabase';
 
 const mockInsert = jest.fn();
 const mockSingle = jest.fn();

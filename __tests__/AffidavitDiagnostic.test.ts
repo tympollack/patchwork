@@ -1,6 +1,5 @@
 import { commitAffidavit } from '../apps/web/src/actions/commitAffidavit';
 import { MUNICIPAL_VIOLATION_CODES } from '../apps/web/src/components/affidavit/CodeSectionRadioGroup';
-import { supabase } from '../src/lib/supabase';
 
 const mockInsert = jest.fn();
 const mockSingle = jest.fn();
@@ -20,7 +19,7 @@ jest.mock('../src/lib/supabase', () => ({
           };
         }
         return {
-          insert: (payload: any) => ({
+          insert: (_payload: any) => ({
             select: jest.fn().mockReturnValue({
               single: () => mockSingle(),
             }),
