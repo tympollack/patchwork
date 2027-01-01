@@ -15,7 +15,6 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
 import { computeImageSha256 } from '../apps/web/src/lib/cryptoWatermark';
 import { completePortUpload } from '../apps/web/src/actions/completePortUpload';
 import { POST } from '../apps/web/src/app/api/ports/request-upload/route';
-import { supabase } from '../src/lib/supabase';
 
 const mockInsert = jest.fn();
 const mockUpdate = jest.fn();

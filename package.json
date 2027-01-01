@@ -79,7 +79,7 @@
     "serve:pwa": "node scripts/serve-dist.mjs",
     "build:web:audit": "node scripts/build-web.mjs --audit",
     "seed:mock": "node scripts/seedMock.mjs",
-    "lint": "eslint . --max-warnings 307 && npm run lint:filesize"
+    "lint": "eslint . --max-warnings 303 && npm run lint:filesize"
   },
   "jest": {
     "preset": "jest-expo",
