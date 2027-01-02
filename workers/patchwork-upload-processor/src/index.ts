@@ -380,24 +380,14 @@ async function upsertNode(
 // ---------------------------------------------------------------------------
 export { executeBountyTrigger, executeArchiveNodes } from './cron';
 export { emitPatchworkBountyEvent, buildBountyIdempotencyKey } from './hubBountyClient';
-export {
-  emitPatchworkCivicMilestone,
-  buildWorkerMilestoneIdempotencyKey,
-  anonymizeWorkerNodeRef,
-} from './achievementEmitter';
-export {
-  handleNodeVerification,
-  handleAchievementSummary,
-  fetchPortConfirmationCounts,
-} from './verificationHandler';
+export { emitPatchworkCivicMilestone, buildWorkerMilestoneIdempotencyKey, anonymizeWorkerNodeRef } from './achievementEmitter';
+export { handleNodeVerification, handleAchievementSummary, fetchPortConfirmationCounts } from './verificationHandler';
+export { handleGetTasks } from './taskRouterHandler';
 import { executeBountyTrigger, executeArchiveNodes } from './cron';
 import { emitPatchworkBountyEvent } from './hubBountyClient';
 import { emitPatchworkCivicMilestone } from './achievementEmitter';
-import {
-  fetchPortConfirmationCounts,
-  handleAchievementSummary,
-  handleNodeVerification,
-} from './verificationHandler';
+import { fetchPortConfirmationCounts, handleAchievementSummary, handleNodeVerification } from './verificationHandler';
+import { handleGetTasks } from './taskRouterHandler';
 
 // ---------------------------------------------------------------------------
 // Worker Default Export
@@ -1182,6 +1172,9 @@ export default {
     if (url.pathname === '/api/v1/nodes/verify') {
       return handleNodeVerification(request, env, corsHeaders);
     }
+
+    // GET /api/tasks — open maintenance tasks in bbox or radius
+    if (url.pathname === '/api/tasks') return handleGetTasks(request, env, corsHeaders);
 
     // GET /api/v1/achievements/summary — server-authoritative verifier milestone counts
     if (url.pathname === '/api/v1/achievements/summary') {
