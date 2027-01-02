@@ -108,6 +108,18 @@
     },
     "query-string": {
       "decode-uri-component": "^0.5.1"
+    },
+    "metro": {
+      "ws": "^7.5.16"
+    },
+    "react-native": {
+      "ws": "^7.5.16"
+    },
+    "@react-native/dev-middleware": {
+      "ws": "^7.5.16"
+    },
+    "react-devtools-core": {
+      "ws": "^7.5.16"
     }
   }
 }
