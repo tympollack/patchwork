@@ -91,11 +91,23 @@
       "/workers/"
     ],
     "transformIgnorePatterns": [
-      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg|@digitalcanopy/.*)"
+      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg|@digitalcanopy/.*|query-string|decode-uri-component|filter-obj|split-on-first|strict-uri-encode)"
     ]
   },
   "private": true,
   "overrides": {
-    "eslint": "$eslint"
+    "eslint": "$eslint",
+    "@expo/cli": {
+      "ws": "^8.23.4"
+    },
+    "jsdom": {
+      "ws": "^8.23.4"
+    },
+    "@nozbe/watermelondb": {
+      "@babel/runtime": "^7.26.10"
+    },
+    "query-string": {
+      "decode-uri-component": "^0.5.1"
+    }
   }
 }
