@@ -53,6 +53,7 @@ export default function OSMMapWeb({
   onMarkerPress,
   onHexagonPress,
   onCenterChange,
+  onBoundsChange,
   onMapReady,
   onMapError,
 }: OSMMapProps) {
@@ -296,13 +297,23 @@ export default function OSMMapWeb({
         }
       });
 
+      function getViewportBounds() {
+        const b = map.getBounds();
+        return {
+          west: b.getWest(),
+          south: b.getSouth(),
+          east: b.getEast(),
+          north: b.getNorth()
+        };
+      }
+
       map.on('moveend', () => {
         const center = map.getCenter();
-        postToParent({ type: 'centerChange', lat: center.lat, lng: center.lng });
+        postToParent({ type: 'centerChange', lat: center.lat, lng: center.lng, bounds: getViewportBounds() });
       });
 
       const center = map.getCenter();
-      postToParent({ type: 'mapReady', lat: center.lat, lng: center.lng });
+      postToParent({ type: 'mapReady', lat: center.lat, lng: center.lng, bounds: getViewportBounds() });
     }
   </script>
 </body>
@@ -321,12 +332,30 @@ export default function OSMMapWeb({
       const data = event.data;
       if (!data || typeof data !== 'object') return;
 
+      const emitBounds = (bounds: unknown) => {
+        if (!onBoundsChange || !bounds || typeof bounds !== 'object') return;
+        const b = bounds as Record<string, unknown>;
+        if (
+          typeof b.west === 'number' &&
+          typeof b.south === 'number' &&
+          typeof b.east === 'number' &&
+          typeof b.north === 'number' &&
+          Number.isFinite(b.west) &&
+          Number.isFinite(b.south) &&
+          Number.isFinite(b.east) &&
+          Number.isFinite(b.north)
+        ) {
+          onBoundsChange({ west: b.west, south: b.south, east: b.east, north: b.north });
+        }
+      };
+
       if (data.type === 'mapReady') {
         isMapReadyRef.current = true;
         if (typeof data.lat === 'number' && typeof data.lng === 'number') {
           onMapReady?.({ lat: data.lat, lng: data.lng });
           onCenterChange?.({ lat: data.lat, lng: data.lng });
         }
+        emitBounds(data.bounds);
         pushLayersUpdate();
         pushUserLocation();
         pushFocusTarget();
@@ -334,8 +363,9 @@ export default function OSMMapWeb({
         isMapReadyRef.current = false;
         setLoadFailed(true);
         onMapError?.(String(data.reason || 'leaflet_unavailable'));
-      } else if (data.type === 'centerChange' && onCenterChange) {
-        onCenterChange({ lat: data.lat, lng: data.lng });
+      } else if (data.type === 'centerChange') {
+        if (onCenterChange) onCenterChange({ lat: data.lat, lng: data.lng });
+        emitBounds(data.bounds);
       } else if (data.type === 'markerPress' && onMarkerPress) {
         onMarkerPress(String(data.id || ''));
       } else if (data.type === 'hexPress' && onHexagonPress) {

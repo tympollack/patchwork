@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNodeStore, useNodeSubscription } from '../store/useNodeStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { seedDatabase } from '../utils/seedDatabase';
-import OSMMap, { type MapFocusTarget } from './OSMMap';
+import OSMMap, { type MapBounds, type MapFocusTarget } from './OSMMap';
 import TrustPopupCard, { TrustNodeData } from './TrustPopupCard';
 import H3HexagonCard from './H3HexagonCard';
 import { aggregateNodesToH3Hexagons } from '../utils/h3Spatial';
@@ -16,9 +16,16 @@ import HudButton from './ui/HudButton';
 import StatusPill from './ui/StatusPill';
 import { buildStandaloneH3Cell, parsePatchworkDeepLink } from '../services/shortlinks';
 import { supabase } from '../lib/supabase';
+import { NodeTaskDrawer } from '../../components/tasks/NodeTaskDrawer';
+import type { MaintenanceTask } from '../types/tasks';
 
+export interface MapScreenProps {
+  navigation?: {
+    navigate: (screen: string, params?: Record<string, unknown>) => void;
+  };
+}
 
-export default function MapScreen() {
+export default function MapScreen({ navigation }: MapScreenProps = {}) {
   const nodes = useNodeStore((s: any) => s.nodes);
   const addQuick = useNodeStore((s: any) => s.addQuickReport);
   const insets = useSafeAreaInsets();
@@ -39,6 +46,8 @@ export default function MapScreen() {
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [mapError, setMapError] = useState(false);
+  const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
+  const [isTaskDrawerOpen, setIsTaskDrawerOpen] = useState(false);
 
   // Compute H3 Resolution-10 Hexagonal aggregation
   const hexagons = useMemo(() => aggregateNodesToH3Hexagons(nodes, { resolution: 10 }), [nodes]);
@@ -176,6 +185,7 @@ export default function MapScreen() {
     setMapError(true);
     setMode('idle');
     setManualCoord(null);
+    setMapBounds(null);
     mapCenterRef.current = null;
   };
 
@@ -287,11 +297,12 @@ export default function MapScreen() {
         onMarkerPress={handleMarkerPress}
         onHexagonPress={handleHexagonPress}
         onCenterChange={handleCenterChange}
+        onBoundsChange={setMapBounds}
         onMapReady={handleMapReady}
         onMapError={handleMapError}
       />
 
-      {/* Privacy Mask Toggle Pill (Top-Right) */}
+      {/* Top-Right Controls: Privacy Mask Toggle & Web Task Dispatcher */}
       <View style={[styles.maskToggleWrap, { top: insets.top + 12 }]}>
         <HudButton
           label={h3PrivacyMask ? '⬡ H3 MASK: ON' : '📍 PINS: RAW'}
@@ -305,6 +316,20 @@ export default function MapScreen() {
           style={[styles.maskToggleBtn, h3PrivacyMask && styles.maskToggleBtnActive]}
           textStyle={h3PrivacyMask ? styles.maskToggleTextActive : styles.maskToggleText}
         />
+        {Platform.OS === 'web' && (
+          <HudButton
+            label="TASKS"
+            tone="ghost"
+            size="sm"
+            onPress={() => {
+              haptic(Haptics.ImpactFeedbackStyle.Light);
+              setIsTaskDrawerOpen(true);
+            }}
+            testID="open-task-drawer-btn"
+            style={[styles.maskToggleBtn, isTaskDrawerOpen && styles.maskToggleBtnActive]}
+            textStyle={isTaskDrawerOpen ? styles.maskToggleTextActive : styles.maskToggleText}
+          />
+        )}
       </View>
 
       {/* Manual mode crosshair — centered, non-interactive */}
@@ -396,6 +421,26 @@ export default function MapScreen() {
           </>
         )}
       </HudCard>}
+
+      {/* Web Civic Maintenance Task Dispatcher overlay (zero reflow) */}
+      {Platform.OS === 'web' && (
+        <NodeTaskDrawer
+          isOpen={isTaskDrawerOpen}
+          onClose={() => setIsTaskDrawerOpen(false)}
+          bbox={
+            mapBounds
+              ? [mapBounds.west, mapBounds.south, mapBounds.east, mapBounds.north]
+              : null
+          }
+          onOpenCamera={(task: MaintenanceTask) => {
+            setIsTaskDrawerOpen(false);
+            navigation?.navigate('Camera', {
+              node_id: task.node_id,
+              task_id: task.id,
+            });
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -486,6 +531,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 16,
     zIndex: 10,
+    flexDirection: 'row',
+    gap: 8,
   },
   maskToggleBtn: {
     backgroundColor: 'rgba(17, 24, 39, 0.92)',

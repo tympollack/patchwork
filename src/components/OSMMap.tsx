@@ -17,6 +17,13 @@ export interface MapFocusTarget {
   key: string;
 }
 
+export interface MapBounds {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
 export interface OSMMapProps {
   initialLat: number;
   initialLng: number;
@@ -28,6 +35,7 @@ export interface OSMMapProps {
   onMarkerPress?: (id: string) => void;
   onHexagonPress?: (h3Index: string) => void;
   onCenterChange?: (coords: { lat: number; lng: number }) => void;
+  onBoundsChange?: (bounds: MapBounds) => void;
   onMapReady?: (center: { lat: number; lng: number }) => void;
   onMapError?: (reason: string) => void;
 }
